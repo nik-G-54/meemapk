@@ -2,6 +2,8 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
+import Post from '../models/Post.js';
+import { requireAuth } from '../middleware/auth.js';
 
 const router = express.Router();
 
@@ -46,6 +48,47 @@ router.post('/continue', async (req, res) => {
   } catch (err) {
     console.error('Auth error:', err);
     res.status(500).json({ error: 'Authentication failed' });
+  }
+});
+
+// GET /api/auth/me — Get current user + their posts
+router.get('/me', requireAuth, async (req, res) => {
+  try {
+    const user = await User.findById(req.user.id).select('-passwordHash');
+    if (!user) return res.status(404).json({ error: 'User not found' });
+
+    const posts = await Post.find({ author: user._id })
+      .sort({ createdAt: -1 })
+      .lean();
+
+    res.json({
+      user: { id: user._id, email: user.email, username: user.username },
+      posts,
+    });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to load profile' });
+  }
+});
+
+// PATCH /api/auth/username — Update username
+router.patch('/username', requireAuth, async (req, res) => {
+  try {
+    const { username } = req.body;
+    if (!username || username.trim().length < 2) {
+      return res.status(400).json({ error: 'Username must be at least 2 characters' });
+    }
+
+    const user = await User.findByIdAndUpdate(
+      req.user.id,
+      { username: username.trim() },
+      { new: true }
+    ).select('-passwordHash');
+
+    res.json({
+      user: { id: user._id, email: user.email, username: user.username },
+    });
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to update username' });
   }
 });
 
