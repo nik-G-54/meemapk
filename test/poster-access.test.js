@@ -8,14 +8,14 @@ import { Post } from '../connect/models.js';
 
 const clip=await readFile(new URL('./fixtures/short.mp4',import.meta.url));
 const org='/organizations/'+IDS.bdcoe;
-let base, server, a,b,c,d, first,second;
+let base, server, store, a,b,c,d, first,second;
 const req=(path,token,opts={})=>fetch(base+path,{...opts,headers:{...(token?{Authorization:'Bearer '+token}:{}),...opts.headers}});
 const login=async n=>{const r=await req('/auth/login',null,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:n+'@meem.example',password:DEMO_PASSWORD})});assert.equal(r.status,200);return (await r.json()).token;};
 const form=(coverMs)=>{const f=new FormData();f.append('video',new Blob([clip],{type:'video/mp4'}),'clip.mp4');f.append('caption','Private clip');f.append('audience','team');if(coverMs!==undefined)f.append('coverMs',coverMs);return f;};
 const create=async (ms)=>{const r=await req(org+'/posts/video',a,{method:'POST',body:form(ms)});assert.equal(r.status,201,await r.clone().text());return (await r.json()).post;};
 const url=id=>org+'/posts/'+id+'/poster';
 before(async()=>{
-  const store=await createMemoryStore();
+  store=await createMemoryStore();
   server=createConnectApp({store,secret:'phase-four-test-secret-long-enough',demo:true}).listen(0,'127.0.0.1');
   await new Promise(r=>server.once('listening',r));
   base='http://127.0.0.1:'+server.address().port+'/api/connect';
@@ -53,4 +53,17 @@ test('Mongo binary poster is excluded from normal reads; existing posts can lack
   assert.equal(Post.schema.path('videoPoster').options.select,false);
   const model=new Post({organizationId:IDS.bdcoe,authorId:IDS.a,type:'video',audience:'team',audienceGroup:'Development',videoBytes:clip.length,video:clip});
   await model.validate();assert.equal(model.videoPosterBytes,0);
+});
+
+test('revoked membership during processing prevents the video and poster from being committed',async()=>{
+  const beforeCount=(await (await req(org+'/feed',a)).json()).posts.length;
+  const original=store.membership;
+  let calls=0;
+  store.membership=async (...args)=>++calls===1?original(...args):null;
+  try{
+    const result=await req(org+'/posts/video',a,{method:'POST',body:form('1000')});
+    assert.equal(result.status,403);
+    assert.equal(calls,2);
+  }finally{store.membership=original;}
+  assert.equal((await (await req(org+'/feed',a)).json()).posts.length,beforeCount);
 });
