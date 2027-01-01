@@ -31,6 +31,11 @@ export const mongoStore = {
     const p = await Post.findOne(mongoPostScope(organizationId, membership, postId)).select({photoType:1,photo:1});
     return p?.photo && p.photoType ? { data: Buffer.from(p.photo), type: p.photoType } : null;
   },
+  video: async (organizationId, membership, postId) => {
+    const p = await Post.findOne({...mongoPostScope(organizationId, membership, postId), type:'video'}).select({videoBytes:1,video:1});
+    const bytes = p?.video ? Buffer.from(p.video) : null;
+    return bytes && p.videoBytes === bytes.length ? bytes : null;
+  },
   setLike: async (organizationId, membership, postId, userId, liked) => {
     const p = await Post.findOneAndUpdate(mongoPostScope(organizationId, membership, postId),
       liked ? { $addToSet: { likes: new mongoose.Types.ObjectId(userId) } } : { $pull: { likes: new mongoose.Types.ObjectId(userId) } },
