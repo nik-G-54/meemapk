@@ -1,0 +1,160 @@
+import express from 'express';
+import cors from 'cors';
+import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
+import multer from 'multer';
+
+const isId = value => typeof value === 'string' && /^[0-9a-f]{24}$/i.test(value);
+const userView = user => ({ id: String(user._id), email: user.email, username: user.username });
+const memberView = m => ({
+  id: String(m._id),
+  organization: { id: String(m.organizationId._id), name: m.organizationId.name, slug: m.organizationId.slug, description: m.organizationId.description },
+  role: m.role, cohort: m.cohort, team: m.team,
+});
+const authorView = user => ({ id: String(user?._id || ''), username: user?.username || 'Former member' });
+const postView = (p, userId) => ({
+  id: String(p._id), organizationId: String(p.organizationId), author: authorView(p.authorId),
+  caption: p.caption, type: p.type, audience: p.audience,
+  hasImage: Boolean(p.photoType), createdAt: p.createdAt,
+  likeCount: p.likes.length, isLiked: p.likes.some(id => String(id) === userId),
+  commentCount: p.commentCount || 0,
+});
+const commentView = c => ({ id: String(c._id), author: authorView(c.authorId), text: c.text, createdAt: c.createdAt });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024, files: 1, fields: 5, fieldSize: 4096 } }).single('image');
+const imageType = bytes => {
+  if (bytes.length >= 8 && bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) return 'image/png';
+  if (bytes.length >= 4 && bytes[0]===255 && bytes[1]===216 && bytes[2]===255) return 'image/jpeg';
+  if (bytes.length >= 12 && bytes.toString('ascii',0,4)==='RIFF' && bytes.toString('ascii',8,12)==='WEBP') return 'image/webp';
+  return null;
+};
+const validFields = (body, allowed) => body && typeof body === 'object' && !Array.isArray(body) && Object.keys(body).every(k => allowed.includes(k));
+const fail = (res, status, error) => res.status(status).json({ error });
+
+export function createConnectApp({ store, secret, demo = false }) {
+  if (typeof secret !== 'string' || secret.length < 32) throw new Error('A JWT secret of at least 32 characters is required');
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(cors());
+  app.use(express.json({ limit: '16kb' }));
+  app.use('/api/connect', (_req, res, next) => {
+    res.set('Cache-Control', 'private, no-store');
+    res.set('X-Content-Type-Options', 'nosniff');
+    next();
+  });
+  app.get('/api/health', (_req, res) => res.json({ status: 'ok', app: 'meem-connect', mode: demo ? 'demo' : 'mongo' }));
+  const router = express.Router();
+  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 1 }));
+  // Existing JWTs and public registration are intentionally not accepted.
+  const auth = async (req, res, next) => {
+    try {
+      const token = /^Bearer (\S+)$/.exec(req.headers.authorization || '')?.[1];
+      if (!token) return fail(res, 401, 'Sign in required');
+      const payload = jwt.verify(token, secret, { algorithms: ['HS256'], issuer: 'meem-connect', audience: 'meem-mobile' });
+      if (!isId(payload.sub)) return fail(res, 401, 'Invalid session');
+      const user = await store.accountById(payload.sub);
+      if (!user) return fail(res, 401, 'Invalid session');
+      req.account = user;
+      req.userId = String(user._id);
+      next();
+    } catch (err) {
+      if (err instanceof jwt.JsonWebTokenError) return fail(res, 401, 'Invalid or expired session');
+      next(err);
+    }
+  };
+  const requireMembership = async (req,res,next) => {
+    if (!isId(req.params.orgId)) return fail(res, 400, 'Invalid organization');
+    const membership = await store.membership(req.userId, req.params.orgId);
+    if (!membership?.organizationId || !membership.active) return fail(res, 403, 'Active organization membership required');
+    req.orgId = String(membership.organizationId._id);
+    next();
+  };
+  const requirePost = async (req,res,next) => {
+    if (!isId(req.params.postId)) return fail(res,400,'Invalid post ID');
+    const post = await store.getPost(req.orgId,req.params.postId);
+    if (!post) return fail(res,404,'Post not found');
+    req.postId = String(post._id);
+    req.post = post;
+    next();
+  };
+  const session = async user => ({ user: userView(user), memberships: (await store.memberships(String(user._id))).filter(m => m.organizationId).map(memberView) });
+  // Small bounded in-process rate limit for the login endpoint (not distributed).
+  const attempts = new Map();
+  const loginLimit = (req,res,next) => {
+    const now = Date.now(), key = req.ip;
+    if (attempts.size > 10000) for (const [k,v] of attempts) if (v.until <= now) attempts.delete(k);
+    if (!attempts.has(key) && attempts.size >= 10000) return fail(res,429,'Please try again later');
+    let bucket = attempts.get(key);
+    if (!bucket || bucket.until <= now) { bucket = { count: 0, until: now + 60000 }; attempts.set(key,bucket); }
+    if (++bucket.count > 30) return fail(res,429,'Too many sign-in attempts. Try again in a minute.');
+    next();
+  };
+  const dummyHash = bcrypt.hashSync('not-a-real-account-password', 10);
+  router.post('/auth/login', loginLimit, async (req,res) => {
+    if (!validFields(req.body,['email','password'])) return fail(res,400,'Invalid credentials');
+    const {email,password} = req.body;
+    if (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || typeof password !== 'string' || password.length < 8 || Buffer.byteLength(password)>72) return fail(res,400,'Valid email and password required');
+    const account = await store.accountByEmail(email.trim().toLowerCase());
+    const match = await bcrypt.compare(password,account?.passwordHash || dummyHash);
+    if (!account || !match) return fail(res,401,'Incorrect email or password');
+    const details = await session(account);
+    if (!details.memberships.length) return fail(res,403,'No active organization membership');
+    const token = jwt.sign({},secret,{ subject: String(account._id), issuer: 'meem-connect', audience: 'meem-mobile', algorithm:'HS256', expiresIn:'8h' });
+    res.json({ token, ...details });
+  });
+  router.get('/auth/me',auth, async (req,res) => res.json(await session(req.account)));
+  router.patch('/auth/username',auth, async (req,res) => {
+    if (!validFields(req.body,['username']) || typeof req.body.username !== 'string' || req.body.username.trim().length < 2 || req.body.username.trim().length > 30) return fail(res,400,'Name must be 2–30 characters');
+    const account = await store.updateUsername(req.userId,req.body.username.trim());
+    if (!account) return fail(res,401,'Invalid session');
+    res.json({ user: userView(account) });
+  });
+  const org = express.Router({ mergeParams: true });
+  router.use('/organizations/:orgId',auth,requireMembership,org);
+  org.get('/feed', async (req,res) => {
+    const raw = req.query.page ?? '1';
+    if (typeof raw !== 'string' || !/^[1-9]\d{0,3}$/.test(raw) || Number(raw)>1000) return fail(res,400,'Invalid page');
+    const page = Number(raw), limit = 12;
+    const posts = await store.listPosts(req.orgId,(page-1)*limit,limit+1);
+    res.json({ posts: posts.slice(0,limit).map(p => postView(p,req.userId)), nextPage: posts.length>limit && page<1000 ? page+1 : null });
+  });
+  org.post('/posts',upload, async (req,res) => {
+    if (!validFields(req.body,['caption','type','audience'])) return fail(res,400,'Unexpected post fields');
+    const { caption = '', type = req.file ? 'photo' : 'text', audience = 'organization' } = req.body;
+    if (audience !== 'organization') return fail(res,400,'Only organization-wide posts are enabled in Phase 1');
+    if (typeof caption !== 'string' || caption.trim().length > 1000 || !['text','photo','meme','achievement','event'].includes(type)) return fail(res,400,'Invalid post');
+    const photoType = req.file ? imageType(req.file.buffer) : '';
+    if (req.file && !photoType) return fail(res,415,'Choose a JPEG, PNG or WebP photo');
+    if ((!caption.trim() && !req.file) || (['photo','meme'].includes(type) && !req.file)) return fail(res,400,'Add text or a photo');
+    if (req.file && type === 'text') return fail(res,400,'Choose a photo post type');
+    const post = await store.createPost({ organizationId:req.orgId,authorId:req.userId,caption:caption.trim(),type,audience,photoType,...(req.file?{photo:req.file.buffer}:{}) });
+    res.status(201).json({ post:postView(post,req.userId) });
+  });
+  org.get('/posts/:postId',requirePost,(req,res) => res.json({post:postView(req.post,req.userId)}));
+  org.get('/posts/:postId/photo',requirePost,async (req,res) => {
+    const photo = await store.photo(req.orgId,req.postId);
+    if (!photo) return fail(res,404,'Photo not found');
+    res.set('Content-Type',photo.type).send(photo.data);
+  });
+  org.put('/posts/:postId/like',requirePost,async (req,res) => {
+    if (!validFields(req.body,['liked']) || typeof req.body.liked !== 'boolean') return fail(res,400,'liked must be boolean');
+    const result = await store.setLike(req.orgId,req.postId,req.userId,req.body.liked);
+    if (!result) return fail(res,404,'Post not found');
+    res.json(result);
+  });
+  org.get('/posts/:postId/comments',requirePost,async(req,res) => res.json({comments:(await store.comments(req.orgId,req.postId)).map(commentView)}));
+  org.post('/posts/:postId/comments',requirePost,async(req,res) => {
+    if (!validFields(req.body,['text']) || typeof req.body.text !== 'string' || !req.body.text.trim() || req.body.text.trim().length>500) return fail(res,400,'Comment must be 1–500 characters');
+    const comment = await store.createComment({organizationId:req.orgId,postId:req.postId,authorId:req.userId,text:req.body.text.trim()});
+    res.status(201).json({comment:commentView(comment)});
+  });
+  app.use('/api/connect',router);
+  app.use((_req,res)=>fail(res,404,'Route not found'));
+  app.use((err,_req,res,_next)=>{
+    if (err instanceof multer.MulterError) return fail(res,err.code==='LIMIT_FILE_SIZE'?413:400,'Invalid image upload (4 MB maximum)');
+    if (err.status === 413) return fail(res,413,'Request too large');
+    if (err instanceof SyntaxError && err.status===400) return fail(res,400,'Invalid JSON');
+    console.error('Connect request failed:',err.name);
+    return fail(res,500,'Something went wrong. Please retry.');
+  });
+  return app;
+}

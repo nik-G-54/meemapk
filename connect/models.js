@@ -1,0 +1,48 @@
+import mongoose from 'mongoose';
+const { Schema } = mongoose;
+const id = (ref) => ({ type: Schema.Types.ObjectId, ref, required: true });
+
+const account = new Schema({
+  email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+  username: { type: String, required: true, trim: true, maxlength: 30 },
+  passwordHash: { type: String, required: true, select: false },
+}, { timestamps: true });
+const organization = new Schema({
+  slug: { type: String, required: true, unique: true },
+  name: { type: String, required: true, maxlength: 80 },
+  description: { type: String, default: '' },
+}, { timestamps: true });
+const membership = new Schema({
+  userId: id('ConnectAccount'),
+  organizationId: id('ConnectOrganization'),
+  role: { type: String, enum: ['member', 'admin'], default: 'member' },
+  active: { type: Boolean, default: true },
+  cohort: { type: String, default: '' },
+  team: { type: String, default: '' },
+}, { timestamps: true });
+membership.index({ userId: 1, organizationId: 1 }, { unique: true });
+membership.index({ organizationId: 1, active: 1 });
+const post = new Schema({
+  organizationId: id('ConnectOrganization'),
+  authorId: id('ConnectAccount'),
+  caption: { type: String, trim: true, default: '', maxlength: 1000 },
+  type: { type: String, enum: ['text', 'photo', 'meme', 'achievement', 'event'], required: true },
+  audience: { type: String, enum: ['organization'], required: true, default: 'organization' },
+  photoType: { type: String, default: '' },
+  photo: { type: Buffer, select: false },
+  likes: [{ type: Schema.Types.ObjectId, ref: 'ConnectAccount' }],
+}, { timestamps: true });
+post.index({ organizationId: 1, audience: 1, createdAt: -1, _id: -1 });
+const comment = new Schema({
+  organizationId: id('ConnectOrganization'),
+  postId: id('ConnectPost'),
+  authorId: id('ConnectAccount'),
+  text: { type: String, required: true, trim: true, maxlength: 500 },
+}, { timestamps: true });
+comment.index({ organizationId: 1, postId: 1, createdAt: -1, _id: -1 });
+
+export const Account = mongoose.model('ConnectAccount', account);
+export const Organization = mongoose.model('ConnectOrganization', organization);
+export const Membership = mongoose.model('ConnectMembership', membership);
+export const Post = mongoose.model('ConnectPost', post);
+export const Comment = mongoose.model('ConnectComment', comment);
