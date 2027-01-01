@@ -3,6 +3,7 @@ import cors from 'cors';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import multer from 'multer';
+import { AUDIENCES, POST_TYPES, canPublishType, resolveAudience, isActiveMember } from './policy.js';
 
 const isId = value => typeof value === 'string' && /^[0-9a-f]{24}$/i.test(value);
 const userView = user => ({ id: String(user._id), email: user.email, username: user.username });
@@ -14,7 +15,7 @@ const memberView = m => ({
 const authorView = user => ({ id: String(user?._id || ''), username: user?.username || 'Former member' });
 const postView = (p, userId) => ({
   id: String(p._id), organizationId: String(p.organizationId), author: authorView(p.authorId),
-  caption: p.caption, type: p.type, audience: p.audience,
+  caption: p.caption, type: p.type, audience: p.audience, audienceGroup: p.audienceGroup || '',
   hasImage: Boolean(p.photoType), createdAt: p.createdAt,
   likeCount: p.likes.length, isLiked: p.likes.some(id => String(id) === userId),
   commentCount: p.commentCount || 0,
@@ -43,7 +44,7 @@ export function createConnectApp({ store, secret, demo = false }) {
   });
   app.get('/api/health', (_req, res) => res.json({ status: 'ok', app: 'meem-connect', mode: demo ? 'demo' : 'mongo' }));
   const router = express.Router();
-  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 1 }));
+  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 2 }));
   // Existing JWTs and public registration are intentionally not accepted.
   const auth = async (req, res, next) => {
     try {
@@ -64,13 +65,14 @@ export function createConnectApp({ store, secret, demo = false }) {
   const requireMembership = async (req,res,next) => {
     if (!isId(req.params.orgId)) return fail(res, 400, 'Invalid organization');
     const membership = await store.membership(req.userId, req.params.orgId);
-    if (!membership?.organizationId || !membership.active) return fail(res, 403, 'Active organization membership required');
+    if (!membership?.organizationId || !isActiveMember(membership, req.params.orgId)) return fail(res, 403, 'Active organization membership required');
     req.orgId = String(membership.organizationId._id);
+    req.membership = membership;
     next();
   };
   const requirePost = async (req,res,next) => {
     if (!isId(req.params.postId)) return fail(res,400,'Invalid post ID');
-    const post = await store.getPost(req.orgId,req.params.postId);
+    const post = await store.getPost(req.orgId,req.membership,req.params.postId);
     if (!post) return fail(res,404,'Post not found');
     req.postId = String(post._id);
     req.post = post;
@@ -114,30 +116,33 @@ export function createConnectApp({ store, secret, demo = false }) {
     const raw = req.query.page ?? '1';
     if (typeof raw !== 'string' || !/^[1-9]\d{0,3}$/.test(raw) || Number(raw)>1000) return fail(res,400,'Invalid page');
     const page = Number(raw), limit = 12;
-    const posts = await store.listPosts(req.orgId,(page-1)*limit,limit+1);
+    const posts = await store.listPosts(req.orgId,req.membership,(page-1)*limit,limit+1);
     res.json({ posts: posts.slice(0,limit).map(p => postView(p,req.userId)), nextPage: posts.length>limit && page<1000 ? page+1 : null });
   });
   org.post('/posts',upload, async (req,res) => {
     if (!validFields(req.body,['caption','type','audience'])) return fail(res,400,'Unexpected post fields');
     const { caption = '', type = req.file ? 'photo' : 'text', audience = 'organization' } = req.body;
-    if (audience !== 'organization') return fail(res,400,'Only organization-wide posts are enabled in Phase 1');
-    if (typeof caption !== 'string' || caption.trim().length > 1000 || !['text','photo','meme','achievement','event'].includes(type)) return fail(res,400,'Invalid post');
+    if (!AUDIENCES.includes(audience)) return fail(res,400,'Invalid audience');
+    if (typeof caption !== 'string' || caption.trim().length > 1000 || !POST_TYPES.includes(type)) return fail(res,400,'Invalid post');
+    if (!canPublishType(req.membership, req.orgId, type)) return fail(res,403,'Only organization admins can publish announcements');
+    const scope = resolveAudience(req.membership,req.orgId,audience);
+    if (!scope) return fail(res,403,'You do not belong to the requested audience group');
     const photoType = req.file ? imageType(req.file.buffer) : '';
     if (req.file && !photoType) return fail(res,415,'Choose a JPEG, PNG or WebP photo');
     if ((!caption.trim() && !req.file) || (['photo','meme'].includes(type) && !req.file)) return fail(res,400,'Add text or a photo');
     if (req.file && type === 'text') return fail(res,400,'Choose a photo post type');
-    const post = await store.createPost({ organizationId:req.orgId,authorId:req.userId,caption:caption.trim(),type,audience,photoType,...(req.file?{photo:req.file.buffer}:{}) });
+    const post = await store.createPost({ organizationId:req.orgId,authorId:req.userId,caption:caption.trim(),type,...scope,photoType,...(req.file?{photo:req.file.buffer}:{}) }, req.membership);
     res.status(201).json({ post:postView(post,req.userId) });
   });
   org.get('/posts/:postId',requirePost,(req,res) => res.json({post:postView(req.post,req.userId)}));
   org.get('/posts/:postId/photo',requirePost,async (req,res) => {
-    const photo = await store.photo(req.orgId,req.postId);
+    const photo = await store.photo(req.orgId,req.membership,req.postId);
     if (!photo) return fail(res,404,'Photo not found');
     res.set('Content-Type',photo.type).send(photo.data);
   });
   org.put('/posts/:postId/like',requirePost,async (req,res) => {
     if (!validFields(req.body,['liked']) || typeof req.body.liked !== 'boolean') return fail(res,400,'liked must be boolean');
-    const result = await store.setLike(req.orgId,req.postId,req.userId,req.body.liked);
+    const result = await store.setLike(req.orgId,req.membership,req.postId,req.userId,req.body.liked);
     if (!result) return fail(res,404,'Post not found');
     res.json(result);
   });

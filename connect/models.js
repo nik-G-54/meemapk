@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { AUDIENCES, POST_TYPES } from './policy.js';
 const { Schema } = mongoose;
 const id = (ref) => ({ type: Schema.Types.ObjectId, ref, required: true });
 
@@ -26,13 +27,15 @@ const post = new Schema({
   organizationId: id('ConnectOrganization'),
   authorId: id('ConnectAccount'),
   caption: { type: String, trim: true, default: '', maxlength: 1000 },
-  type: { type: String, enum: ['text', 'photo', 'meme', 'achievement', 'event'], required: true },
-  audience: { type: String, enum: ['organization'], required: true, default: 'organization' },
+  type: { type: String, enum: POST_TYPES, required: true },
+  audience: { type: String, enum: AUDIENCES, required: true, default: 'organization' },
+  audienceGroup: { type: String, default: '', maxlength: 80, validate: { validator: function(value) { return this.audience === 'organization' ? value === '' : typeof value === 'string' && value.trim().length > 0; }, message: 'Audience group must match audience type' } },
   photoType: { type: String, default: '' },
   photo: { type: Buffer, select: false },
   likes: [{ type: Schema.Types.ObjectId, ref: 'ConnectAccount' }],
 }, { timestamps: true });
 post.index({ organizationId: 1, audience: 1, createdAt: -1, _id: -1 });
+post.index({ organizationId: 1, audience: 1, audienceGroup: 1, createdAt: -1, _id: -1 });
 const comment = new Schema({
   organizationId: id('ConnectOrganization'),
   postId: id('ConnectPost'),

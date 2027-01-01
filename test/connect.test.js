@@ -25,7 +25,7 @@ before(async()=>{
   tokenD=(await login('outsider@meem.example')).token;
 });
 after(async()=>{await new Promise(r=>server.close(r));});
-test('declares explicit demo API',async()=>{assert.deepEqual(await (await request('/info')).json(),{app:'meem-connect',demo:true,phase:1});});
+test('declares explicit demo API',async()=>{assert.deepEqual(await (await request('/info')).json(),{app:'meem-connect',demo:true,phase:2});});
 test('rejects unauthorized feed and invalid token',async()=>{
   assert.equal((await request(url(IDS.bdcoe)+'/feed')).status,401);
   assert.equal((await request(url(IDS.bdcoe)+'/feed','invalid')).status,401);
@@ -67,7 +67,7 @@ test('cross-tenant direct ID, media, likes and comments denied',async()=>{
 test('server ignores no spoofed identity, rejects foreign audience and empty input',async()=>{
   const p=url(IDS.bdcoe)+'/posts';
   assert.equal((await request(p,tokenA,{method:'POST',body:{caption:'hello',authorId:IDS.d}})).status,400);
-  assert.equal((await request(p,tokenA,{method:'POST',body:{caption:'hello',audience:'cohort'}})).status,400);
+  assert.equal((await request(p,tokenA,{method:'POST',body:{caption:'hello',audience:'foreign'}})).status,400);
   assert.equal((await request(p,tokenA,{method:'POST',body:{caption:'   '}})).status,400);
   assert.equal((await request(p,tokenD,{method:'POST',body:{caption:'hello'}})).status,403);
 });

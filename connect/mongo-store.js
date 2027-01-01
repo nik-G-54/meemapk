@@ -1,9 +1,7 @@
 import { Account, Organization, Membership, Post, Comment } from './models.js';
 import mongoose from 'mongoose';
+import { mongoPostScope } from './policy.js';
 
-const scoped = (organizationId, postId) => ({
-  organizationId, audience: 'organization', ...(postId ? { _id: postId } : {}),
-});
 const postQuery = (query) => query.populate('authorId', 'username').lean();
 const commentQuery = (query) => query.populate('authorId', 'username').lean();
 async function addCounts(posts) {
@@ -20,21 +18,21 @@ export const mongoStore = {
   accountById: (id) => Account.findById(id).lean(),
   memberships: (userId) => Membership.find({ userId, active: true }).populate('organizationId', 'name slug description').lean(),
   membership: (userId, organizationId) => Membership.findOne({ userId, organizationId, active: true }).populate('organizationId', 'name slug description').lean(),
-  listPosts: async (organizationId, skip, limit) => addCounts(await postQuery(Post.find(scoped(organizationId)).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(limit))),
-  getPost: async (organizationId, postId) => {
-    const p = await postQuery(Post.findOne(scoped(organizationId, postId)));
+  listPosts: async (organizationId, membership, skip, limit) => addCounts(await postQuery(Post.find(mongoPostScope(organizationId, membership)).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(limit))),
+  getPost: async (organizationId, membership, postId) => {
+    const p = await postQuery(Post.findOne(mongoPostScope(organizationId, membership, postId)));
     return p ? (await addCounts([p]))[0] : null;
   },
-  createPost: async (data) => {
+  createPost: async (data, membership) => {
     const p = await Post.create(data);
-    return mongoStore.getPost(data.organizationId, p._id);
+    return mongoStore.getPost(data.organizationId, membership, p._id);
   },
-  photo: async (organizationId, postId) => {
-    const p = await Post.findOne(scoped(organizationId, postId)).select({photoType:1,photo:1});
+  photo: async (organizationId, membership, postId) => {
+    const p = await Post.findOne(mongoPostScope(organizationId, membership, postId)).select({photoType:1,photo:1});
     return p?.photo && p.photoType ? { data: Buffer.from(p.photo), type: p.photoType } : null;
   },
-  setLike: async (organizationId, postId, userId, liked) => {
-    const p = await Post.findOneAndUpdate(scoped(organizationId, postId),
+  setLike: async (organizationId, membership, postId, userId, liked) => {
+    const p = await Post.findOneAndUpdate(mongoPostScope(organizationId, membership, postId),
       liked ? { $addToSet: { likes: new mongoose.Types.ObjectId(userId) } } : { $pull: { likes: new mongoose.Types.ObjectId(userId) } },
       { new: true }).select('likes').lean();
     return p ? { isLiked: p.likes.some(id => String(id) === userId), likeCount: p.likes.length } : null;

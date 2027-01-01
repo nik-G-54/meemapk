@@ -1,12 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import { demoFixtures } from './fixtures.js';
+import { canViewPost } from './policy.js';
 
 const newId = () => randomBytes(12).toString('hex');
 export async function createMemoryStore() {
   const data = await demoFixtures();
   const account = id => data.accounts.find(a => a._id === id);
   const org = id => data.orgs.find(o => o._id === id);
-  const scoped = (organizationId, postId) => data.posts.find(p => p.organizationId === organizationId && p._id === postId && p.audience === 'organization');
+  const scoped = (organizationId, membership, postId) => data.posts.find(p => p._id === postId && canViewPost(p, membership, organizationId));
   const decorateMember = m => ({ ...m, organizationId: org(m.organizationId) });
   const decoratePost = p => {
     const { photo: _photo, ...rest } = p;
@@ -21,9 +22,9 @@ export async function createMemoryStore() {
       const m = data.memberships.find(m => m.userId === userId && m.organizationId === organizationId && m.active);
       return m ? decorateMember(m) : null;
     },
-    listPosts: async (organizationId, skip, limit) => data.posts.filter(p => p.organizationId === organizationId && p.audience === 'organization').sort((a,b) => b.createdAt-a.createdAt || b._id.localeCompare(a._id)).slice(skip, skip+limit).map(decoratePost),
-    getPost: async (organizationId, postId) => {
-      const p = scoped(organizationId, postId);
+    listPosts: async (organizationId, membership, skip, limit) => data.posts.filter(p => canViewPost(p, membership, organizationId)).sort((a,b) => b.createdAt-a.createdAt || b._id.localeCompare(a._id)).slice(skip, skip+limit).map(decoratePost),
+    getPost: async (organizationId, membership, postId) => {
+      const p = scoped(organizationId, membership, postId);
       return p ? decoratePost(p) : null;
     },
     createPost: async input => {
@@ -31,12 +32,12 @@ export async function createMemoryStore() {
       data.posts.push(p);
       return decoratePost(p);
     },
-    photo: async (organizationId, postId) => {
-      const p = scoped(organizationId, postId);
+    photo: async (organizationId, membership, postId) => {
+      const p = scoped(organizationId, membership, postId);
       return p?.photo && p.photoType ? { data: p.photo, type: p.photoType } : null;
     },
-    setLike: async (organizationId, postId, userId, liked) => {
-      const p = scoped(organizationId, postId);
+    setLike: async (organizationId, membership, postId, userId, liked) => {
+      const p = scoped(organizationId, membership, postId);
       if (!p) return null;
       p.likes = liked ? [...new Set([...p.likes, userId])] : p.likes.filter(id => id !== userId);
       return { isLiked: p.likes.includes(userId), likeCount: p.likes.length };
