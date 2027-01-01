@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { parseCoverMs, chooseCoverMs, createVideoPoster, MAX_POSTER_BYTES, VideoPosterError } from '../connect/video-poster.js';
+import { parseCoverMs, chooseCoverMs, readDurationMs, createVideoPoster, MAX_POSTER_BYTES, VideoPosterError } from '../connect/video-poster.js';
 const clip = await readFile(new URL('./fixtures/short.mp4',import.meta.url));
 test('cover timestamp is a bounded decimal integer and cannot inject process options',()=>{
   assert.equal(parseCoverMs(undefined),undefined);assert.equal(parseCoverMs('1234'),1234);
@@ -21,4 +21,12 @@ test('local FFmpeg generates real distinct bounded JPEG frames from the fixture'
 });
 test('rejects malformed input before calling an external processor',async()=>{
   await assert.rejects(createVideoPoster(Buffer.from('not video')),err=>err instanceof VideoPosterError&&err.status===415);
+});
+
+test('unavailable container duration falls back to measured video stream',()=>{
+  assert.equal(readDurationMs('N/A','4.000'),4000);
+  assert.equal(readDurationMs('0','1.5'),1500);
+  assert.equal(readDurationMs('4.000','3.999'),4000);
+  assert.throws(()=>readDurationMs('N/A','N/A'),VideoPosterError);
+  assert.throws(()=>readDurationMs('7200','4'),VideoPosterError);
 });

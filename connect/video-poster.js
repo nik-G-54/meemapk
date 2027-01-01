@@ -28,6 +28,18 @@ export function chooseCoverMs(durationMs, requested) {
   const lastSafe = Math.max(0, durationMs - 250);
   return Math.min(requested ?? Math.round(Math.min(600,durationMs*0.1)), lastSafe);
 }
+// Fragmented/mobile MP4s may report N/A at the container level while
+// ffprobe still reports a valid video-stream duration.
+export function readDurationMs(formatDuration,streamDuration) {
+  for (const value of [formatDuration,streamDuration]) {
+    const ms=Math.round(Number(value)*1000);
+    if (Number.isSafeInteger(ms)&&ms>0) {
+      if(ms>MAX_DURATION_MS)throw new VideoPosterError(415,'Invalid video duration');
+      return ms;
+    }
+  }
+  throw new VideoPosterError(415,'Invalid video duration');
+}
 async function mediaCommand(program,args) {
   try {
     return await run(program,args,{timeout:15000,maxBuffer:256*1024,windowsHide:true,killSignal:'SIGKILL'});
@@ -52,7 +64,7 @@ export async function createVideoPoster(bytes,requestedMs) {
     let probe;
     try { probe = JSON.parse(stdout); } catch { throw new VideoPosterError(415,'Could not inspect video metadata'); }
     const stream = probe.streams?.[0];
-    const durationMs = Math.round(Number(probe.format?.duration ?? stream?.duration)*1000);
+    const durationMs = readDurationMs(probe.format?.duration,stream?.duration);
     if (!stream || !Number.isInteger(stream.width) || !Number.isInteger(stream.height) || stream.width < 1 || stream.height < 1 || stream.width*stream.height > 4096*4096) throw new VideoPosterError(415,'Video dimensions are unsupported');
     let coverMs = chooseCoverMs(durationMs,requestedMs);
     const extract = async ms => {
