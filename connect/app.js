@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import multer from 'multer';
 import { MAX_VIDEO_BYTES, isMp4, sendVideo } from './video.js';
+import { createVideoPoster, parseCoverMs, VideoPosterError } from './video-poster.js';
 import { AUDIENCES, POST_TYPES, canPublishType, resolveAudience, isActiveMember } from './policy.js';
 
 const isId = value => typeof value === 'string' && /^[0-9a-f]{24}$/i.test(value);
@@ -17,13 +18,13 @@ const authorView = user => ({ id: String(user?._id || ''), username: user?.usern
 const postView = (p, userId) => ({
   id: String(p._id), organizationId: String(p.organizationId), author: authorView(p.authorId),
   caption: p.caption, type: p.type, audience: p.audience, audienceGroup: p.audienceGroup || '',
-  hasImage: Boolean(p.photoType), hasVideo: Boolean(p.videoBytes), videoBytes: p.videoBytes || 0, createdAt: p.createdAt,
+  hasImage: Boolean(p.photoType), hasVideo: Boolean(p.videoBytes), videoBytes: p.videoBytes || 0, hasPoster: Boolean(p.videoPosterBytes), videoDurationMs: p.videoDurationMs || 0, videoCoverMs: p.videoCoverMs || 0, createdAt: p.createdAt,
   likeCount: p.likes.length, isLiked: p.likes.some(id => String(id) === userId),
   commentCount: p.commentCount || 0,
 });
 const commentView = c => ({ id: String(c._id), author: authorView(c.authorId), text: c.text, createdAt: c.createdAt });
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024, files: 1, fields: 5, fieldSize: 4096 } }).single('image');
-const uploadVideo = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_VIDEO_BYTES, files: 1, fields: 2, fieldSize: 4096 } }).single('video');
+const uploadVideo = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_VIDEO_BYTES, files: 1, fields: 3, fieldSize: 4096 } }).single('video');
 const imageType = bytes => {
   if (bytes.length >= 8 && bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) return 'image/png';
   if (bytes.length >= 4 && bytes[0]===255 && bytes[1]===216 && bytes[2]===255) return 'image/jpeg';
@@ -46,7 +47,7 @@ export function createConnectApp({ store, secret, demo = false }) {
   });
   app.get('/api/health', (_req, res) => res.json({ status: 'ok', app: 'meem-connect', mode: demo ? 'demo' : 'mongo' }));
   const router = express.Router();
-  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 3 }));
+  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 4 }));
   // Existing JWTs and public registration are intentionally not accepted.
   const auth = async (req, res, next) => {
     try {
@@ -139,17 +140,26 @@ export function createConnectApp({ store, secret, demo = false }) {
   });
   // Authenticate and verify membership before accepting bounded multipart bytes.
   org.post('/posts/video',uploadVideo, async (req,res) => {
-    if (!validFields(req.body,['caption','audience'])) return fail(res,400,'Unexpected video fields');
+    if (!validFields(req.body,['caption','audience','coverMs'])) return fail(res,400,'Unexpected video fields');
     const { caption = '', audience = 'organization' } = req.body;
     if (typeof caption !== 'string' || caption.trim().length > 1000 || !AUDIENCES.includes(audience)) return fail(res,400,'Invalid video post');
     const scope = resolveAudience(req.membership,req.orgId,audience);
     if (!scope) return fail(res,403,'You do not belong to the requested audience group');
     if (!req.file) return fail(res,400,'Attach an MP4 video');
     if (!isMp4(req.file.buffer)) return fail(res,415,'Choose a valid MP4 video (10 MB maximum)');
+    const coverMs = parseCoverMs(req.body.coverMs);
+    const processed = await createVideoPoster(req.file.buffer,coverMs);
+    // Processing crosses an asynchronous boundary. Recheck the current membership
+    // and group instead of allowing a revoked or changed scope to publish.
+    const current = await store.membership(req.userId,req.orgId);
+    const currentScope = current && isActiveMember(current,req.orgId) ? resolveAudience(current,req.orgId,audience) : null;
+    if (!currentScope || currentScope.audience!==scope.audience || currentScope.audienceGroup!==scope.audienceGroup) return fail(res,403,'Your membership changed. Retry with a permitted audience.');
     const post = await store.createPost({
-      organizationId:req.orgId,authorId:req.userId,caption:caption.trim(),type:'video',...scope,
+      organizationId:req.orgId,authorId:req.userId,caption:caption.trim(),type:'video',...currentScope,
       videoBytes:req.file.buffer.length,video:req.file.buffer,
-    },req.membership);
+      videoPosterBytes:processed.poster.length,videoPoster:processed.poster,
+      videoDurationMs:processed.durationMs,videoCoverMs:processed.coverMs,
+    },current);
     res.status(201).json({post:postView(post,req.userId)});
   });
   org.get('/posts/:postId',requirePost,(req,res) => res.json({post:postView(req.post,req.userId)}));
@@ -157,6 +167,11 @@ export function createConnectApp({ store, secret, demo = false }) {
     const photo = await store.photo(req.orgId,req.membership,req.postId);
     if (!photo) return fail(res,404,'Photo not found');
     res.set('Content-Type',photo.type).send(photo.data);
+  });
+  org.get('/posts/:postId/poster',requirePost,async (req,res) => {
+    const poster = await store.poster(req.orgId,req.membership,req.postId);
+    if (!poster) return fail(res,404,'Video poster not found');
+    res.set('Content-Type','image/jpeg').send(poster);
   });
   org.get('/posts/:postId/video',requirePost,async (req,res) => {
     const video = await store.video(req.orgId,req.membership,req.postId);
@@ -178,6 +193,7 @@ export function createConnectApp({ store, secret, demo = false }) {
   app.use('/api/connect',router);
   app.use((_req,res)=>fail(res,404,'Route not found'));
   app.use((err,_req,res,_next)=>{
+    if (err instanceof VideoPosterError) return fail(res,err.status,err.message);
     if (err instanceof multer.MulterError) return fail(res,err.code==='LIMIT_FILE_SIZE'?413:400,_req.path.endsWith('/posts/video') ? 'Invalid video upload (10 MB maximum)' : 'Invalid image upload (4 MB maximum)');
     if (err.status === 413) return fail(res,413,'Request too large');
     if (err instanceof SyntaxError && err.status===400) return fail(res,400,'Invalid JSON');

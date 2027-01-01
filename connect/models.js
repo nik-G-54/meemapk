@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { AUDIENCES, POST_TYPES } from './policy.js';
 import { MAX_VIDEO_BYTES } from './video.js';
+import { MAX_POSTER_BYTES } from './video-poster.js';
 const { Schema } = mongoose;
 const id = (ref) => ({ type: Schema.Types.ObjectId, ref, required: true });
 
@@ -35,6 +36,10 @@ const post = new Schema({
   photo: { type: Buffer, select: false },
   videoBytes: { type: Number, default: 0, min: 0, max: MAX_VIDEO_BYTES, validate: { validator: function(n) { return Number.isInteger(n) && (this.type === 'video' ? n > 0 : n === 0); }, message: 'Invalid video byte length' } },
   video: { type: Buffer, select: false },
+  videoPoster: { type: Buffer, select: false },
+  videoPosterBytes: { type: Number, default: 0, min: 0, max: MAX_POSTER_BYTES },
+  videoDurationMs: { type: Number, default: 0, min: 0, max: 3600000 },
+  videoCoverMs: { type: Number, default: 0, min: 0, max: 3600000 },
   likes: [{ type: Schema.Types.ObjectId, ref: 'ConnectAccount' }],
 }, { timestamps: true });
 post.index({ organizationId: 1, audience: 1, createdAt: -1, _id: -1 });
