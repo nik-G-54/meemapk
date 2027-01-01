@@ -1,9 +1,13 @@
-# Meem Connect API — Phase 3
+# Meem Connect API — Phase 4A
 
 A private organization social platform, evolved from MemeReels. This is an interview MVP, not an official BDCOE deployment or production-ready service.
 
 ## Run the isolated interview demo (Node.js 22+ recommended)
 ```bash
+# Ubuntu/Debian: install FFmpeg and ffprobe if not available.
+sudo apt update && sudo apt install ffmpeg
+ffmpeg -version
+ffprobe -version
 npm ci
 npm run demo
 ```
@@ -30,7 +34,8 @@ All paths under /api/connect except /api/health:
 - POST /organizations/:orgId/posts (JSON text or multipart image, caption, type, optional audience=organization|cohort|team)
 - GET /organizations/:orgId/posts/:postId
 - GET /organizations/:orgId/posts/:postId/photo
-- POST /organizations/:orgId/posts/video (multipart video, caption, audience; MP4 <= 10 MiB)
+- POST /organizations/:orgId/posts/video (multipart video, caption, audience, optional integer coverMs timestamp; MP4 <= 10 MiB)
+- GET / HEAD /organizations/:orgId/posts/:postId/poster (authenticated JPEG cover)
 - GET / HEAD /organizations/:orgId/posts/:postId/video (authenticated single byte range; 200/206/416)
 - PUT /organizations/:orgId/posts/:postId/like (boolean liked, idempotent)
 - GET / POST /organizations/:orgId/posts/:postId/comments
@@ -40,8 +45,13 @@ Auth verifies JWT signature, issuer, audience and active account. Every organiza
 ## Private video delivery
 MP4 container brand and top-level box boundaries are validated (not full codec/track validation, transcoding or malware scanning). Uploaded bytes are limited to 10 MiB and are excluded from normal Mongo queries and feed responses. Only metadata is returned; protected routes recheck active membership and the post audience every request, including HEAD, GET and byte ranges. A valid range gets 206 with Content-Range; invalid/unsatisfiable or multiple ranges get 416. No public media URL or query-string token, and private no-store response headers. The demo still holds a bounded individual file in memory and the Mongo path reads the whole capped buffer before sending a slice; it is not object-storage streaming, adaptive bitrate streaming or production scalability. Use short MP4/H.264 clips. Already-received media cannot be remotely erased. Production requires upload quotas, virus scanning, codec inspection, private storage, transcoding and TLS.
 
+## Phase 4A — cover processing
+Server-side ffprobe inspects the real video and measured duration; FFmpeg extracts one JPEG from the chosen timestamp or a near-start automatic timestamp. Child processes use fixed arguments, no shell, local file protocol, temporary-file cleanup, timeouts, two concurrent processors per process, a 10 MiB input cap, dimension and duration caps, one output frame up to 640 pixels on its longest side and 512 KiB JPEG cap. Custom out-of-range timestamps are rejected. Automatic extraction can retry from the start. The server rechecks current membership after processing. The poster endpoint applies the identical access policy as the video; no public URL/tokens in URLs. The feed only returns poster availability, duration and timestamp metadata; old posts without posters display a fallback. If FFmpeg is missing, new uploads return a recoverable 503; nonvideo features continue normally.
+
+FFmpeg is required on the **backend laptop**, not Android. No new npm dependency, no SDK change or cloud service. This bounded synchronous MVP is not a scalable media processing queue, production sandbox, adaptive streaming/CDN or a large upload design. For real production use isolated patched processors, resource quotas, durable jobs, private object storage and delivery authorization.
+
 ## Tests
 ```bash
 npm test
 ```
-47 tests: 6 legacy auth middleware checks, 17 Phase 1 Connect checks, 13 Phase 2 audience/authorization checks and 11 Phase 3 video checks covering real HTTP routes against isolated in-memory fixtures + model index/schema assertions. Includes cross-org direct ID/like/comment/photo denial, inactive member, auth, bad input, idempotency, pagination and oversized upload. Includes cohort/team grants and denials, direct media/likes/comments restrictions, membership and role changes, scope-before-pagination and model validation. New tests cover actual generated MP4 upload, malformed/oversized files, metadata separation, single range responses, HEAD, 416 and group isolation/revocation. Live Mongo persistence, Phase 3 physical Android and production deployment remain unverified. The user reported 15/15 Phase 1 native scenarios and all Phase 2 native scenarios passed Jan 1, 2027.
+57 tests: 6 legacy auth middleware checks, 17 Phase 1 Connect checks, 13 Phase 2 audience/authorization checks and 11 Phase 3 video checks covering real HTTP routes against isolated in-memory fixtures + model index/schema assertions. Includes cross-org direct ID/like/comment/photo denial, inactive member, auth, bad input, idempotency, pagination and oversized upload. Includes cohort/team grants and denials, direct media/likes/comments restrictions, membership and role changes, scope-before-pagination and model validation. New tests cover actual generated MP4 upload, malformed/oversized files, metadata separation, single range responses, HEAD, 416 and group isolation/revocation. Phase 4A adds 10 tests for real different JPEG covers, measured duration, custom/default timestamps, missing/invalid cover media, direct GET/HEAD isolation, membership changes during decoding and Mongo schema selection. Live Mongo persistence, Phase 4A physical Android and production deployment remain unverified. The user reported all Phase 1–3 manual scenarios passed Jan 1, 2027.
