@@ -36,6 +36,17 @@ export const mongoStore = {
     const bytes = p?.videoPoster ? Buffer.from(p.videoPoster) : null;
     return bytes && bytes.length === p.videoPosterBytes ? bytes : null;
   },
+  saveVideoPreview: async (organizationId,membership,postId,processed) => {
+    const scope = {...mongoPostScope(organizationId,membership,postId),type:'video'};
+    await Post.updateOne({$and:[scope,{$or:[
+      {videoPosterBytes:{$exists:false}},{videoPosterBytes:{$lte:0}},
+      {videoDurationMs:{$exists:false}},{videoDurationMs:{$lte:0}},
+    ]}]},{$set:{
+      videoPoster:processed.poster,videoPosterBytes:processed.poster.length,
+      videoDurationMs:processed.durationMs,videoCoverMs:processed.coverMs,
+    }},{runValidators:true});
+    return mongoStore.getPost(organizationId,membership,postId);
+  },
   video: async (organizationId, membership, postId) => {
     const p = await Post.findOne({...mongoPostScope(organizationId, membership, postId), type:'video'}).select({videoBytes:1,video:1});
     const bytes = p?.video ? Buffer.from(p.video) : null;

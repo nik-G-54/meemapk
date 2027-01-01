@@ -67,3 +67,32 @@ test('revoked membership during processing prevents the video and poster from be
   }finally{store.membership=original;}
   assert.equal((await (await req(org+'/feed',a)).json()).posts.length,beforeCount);
 });
+
+test('legacy private video lazily receives real measured duration and JPEG; no media bytes in response',async()=>{
+  const post=await store.createPost({organizationId:IDS.bdcoe,authorId:IDS.a,caption:'Older clip',type:'video',audience:'team',audienceGroup:'Development',videoBytes:clip.length,video:clip});
+  const path=org+'/posts/'+post._id+'/preview';
+  assert.equal((await req(path,null)).status,401);
+  assert.equal((await req(path,b)).status,404);
+  assert.equal((await req(path,d)).status,403);
+  const before=await (await req(org+'/posts/'+post._id,a)).json();
+  assert.equal(before.post.hasPoster,false);assert.equal(before.post.videoDurationMs,0);
+  const [one,two]=await Promise.all([req(path,a),req(path,c)]);
+  assert.equal(one.status,200);assert.equal(two.status,200);
+  assert.deepEqual(await one.json(),{hasPoster:true,videoDurationMs:4000,videoCoverMs:400});
+  assert.deepEqual(await two.json(),{hasPoster:true,videoDurationMs:4000,videoCoverMs:400});
+  const r=await req(url(post._id),c);assert.equal(r.status,200);
+  assert.ok(Buffer.from(await r.arrayBuffer()).subarray(0,3).equals(Buffer.from([255,216,255])));
+  const feed=await (await req(org+'/feed',a)).json();
+  assert.ok(feed.posts.some(p=>p.id===post._id&&p.hasPoster&&p.videoDurationMs===4000&&!p.video));
+  const original=store.video;store.video=()=>{throw new Error('must not decode twice');};
+  try{assert.equal((await req(path,a)).status,200);}finally{store.video=original;}
+  assert.equal((await req(url(post._id),b)).status,404);
+});
+test('legacy preview generation rechecks revoked membership before persisting',async()=>{
+  const post=await store.createPost({organizationId:IDS.bdcoe,authorId:IDS.a,type:'video',caption:'Revoked legacy',audience:'team',audienceGroup:'Development',videoBytes:clip.length,video:clip});
+  const original=store.membership;let calls=0;
+  store.membership=async(...args)=>++calls===1?original(...args):null;
+  try{assert.equal((await req(org+'/posts/'+post._id+'/preview',a)).status,403);}
+  finally{store.membership=original;}
+  assert.equal((await (await req(org+'/posts/'+post._id,a)).json()).post.hasPoster,false);
+});

@@ -40,6 +40,15 @@ export async function createMemoryStore() {
       const p = scoped(organizationId, membership, postId);
       return p?.type === 'video' && p.videoPoster && p.videoPosterBytes === p.videoPoster.length ? p.videoPoster : null;
     },
+    saveVideoPreview: async (organizationId,membership,postId,processed) => {
+      const p = scoped(organizationId,membership,postId);
+      if (p?.type !== 'video') return null;
+      if (!p.videoPosterBytes || !(p.videoDurationMs > 0)) Object.assign(p,{
+        videoPoster:processed.poster,videoPosterBytes:processed.poster.length,
+        videoDurationMs:processed.durationMs,videoCoverMs:processed.coverMs,
+      });
+      return decoratePost(p);
+    },
     video: async (organizationId, membership, postId) => {
       const p = scoped(organizationId, membership, postId);
       return p?.type === 'video' && p.video && p.videoBytes === p.video.length ? p.video : null;

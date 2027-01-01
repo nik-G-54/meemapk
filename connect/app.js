@@ -15,10 +15,16 @@ const memberView = m => ({
   role: m.role, cohort: m.cohort, team: m.team,
 });
 const authorView = user => ({ id: String(user?._id || ''), username: user?.username || 'Former member' });
+const previewView = p => ({
+  hasPoster: Boolean(p.videoPosterBytes),
+  videoDurationMs: Number.isFinite(p.videoDurationMs) && p.videoDurationMs > 0 ? p.videoDurationMs : 0,
+  videoCoverMs: p.videoCoverMs || 0,
+});
+const previewReady = p => Boolean(p.videoPosterBytes && p.videoDurationMs > 0);
 const postView = (p, userId) => ({
   id: String(p._id), organizationId: String(p.organizationId), author: authorView(p.authorId),
   caption: p.caption, type: p.type, audience: p.audience, audienceGroup: p.audienceGroup || '',
-  hasImage: Boolean(p.photoType), hasVideo: Boolean(p.videoBytes), videoBytes: p.videoBytes || 0, hasPoster: Boolean(p.videoPosterBytes), videoDurationMs: p.videoDurationMs || 0, videoCoverMs: p.videoCoverMs || 0, createdAt: p.createdAt,
+  hasImage: Boolean(p.photoType), hasVideo: Boolean(p.videoBytes), videoBytes: p.videoBytes || 0, ...previewView(p), createdAt: p.createdAt,
   likeCount: p.likes.length, isLiked: p.likes.some(id => String(id) === userId),
   commentCount: p.commentCount || 0,
 });
@@ -47,7 +53,7 @@ export function createConnectApp({ store, secret, demo = false }) {
   });
   app.get('/api/health', (_req, res) => res.json({ status: 'ok', app: 'meem-connect', mode: demo ? 'demo' : 'mongo' }));
   const router = express.Router();
-  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 4 }));
+  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 4, previewRevision: 2 }));
   // Existing JWTs and public registration are intentionally not accepted.
   const auth = async (req, res, next) => {
     try {
@@ -113,6 +119,21 @@ export function createConnectApp({ store, secret, demo = false }) {
     if (!account) return fail(res,401,'Invalid session');
     res.json({ user: userView(account) });
   });
+  // Coalesce legacy preview requests by post, bound concurrent job inputs, and
+  // re-authorize every caller before the derived metadata is persisted/returned.
+  const previewJobs = new Map();
+  async function recoverPreview(req) {
+    const key = req.orgId + ':' + req.postId;
+    if (previewJobs.has(key)) return previewJobs.get(key);
+    if (previewJobs.size >= 2) throw new VideoPosterError(503,'Preview processor busy. Try again shortly.');
+    const job = (async () => {
+      const video = await store.video(req.orgId,req.membership,req.postId);
+      if (!video) throw new VideoPosterError(404,'Video not found');
+      return createVideoPoster(video,req.post.videoPosterBytes ? req.post.videoCoverMs : undefined);
+    })();
+    previewJobs.set(key,job);
+    try { return await job; } finally { if (previewJobs.get(key)===job) previewJobs.delete(key); }
+  }
   const org = express.Router({ mergeParams: true });
   router.use('/organizations/:orgId',auth,requireMembership,org);
   org.get('/feed', async (req,res) => {
@@ -167,6 +188,20 @@ export function createConnectApp({ store, secret, demo = false }) {
     const photo = await store.photo(req.orgId,req.membership,req.postId);
     if (!photo) return fail(res,404,'Photo not found');
     res.set('Content-Type',photo.type).send(photo.data);
+  });
+  // Derived metadata may be regenerated for older videos without downloading
+  // the MP4 to the feed. Already-complete previews are returned without FFmpeg.
+  org.get('/posts/:postId/preview',requirePost,async (req,res) => {
+    if (req.post.type !== 'video' || !req.post.videoBytes) return fail(res,404,'Video not found');
+    if (previewReady(req.post)) return res.json(previewView(req.post));
+    const processed = await recoverPreview(req);
+    const membership = await store.membership(req.userId,req.orgId);
+    if (!membership || !isActiveMember(membership,req.orgId)) return fail(res,403,'Active organization membership required');
+    const current = await store.getPost(req.orgId,membership,req.postId);
+    if (!current || current.type !== 'video') return fail(res,404,'Video not found');
+    const post = previewReady(current) ? current : await store.saveVideoPreview(req.orgId,membership,req.postId,processed);
+    if (!post) return fail(res,404,'Video not found');
+    res.json(previewView(post));
   });
   org.get('/posts/:postId/poster',requirePost,async (req,res) => {
     const poster = await store.poster(req.orgId,req.membership,req.postId);
