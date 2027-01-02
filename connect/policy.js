@@ -1,7 +1,12 @@
 // One policy for both repositories; membership values come from the server,
 // never from a JWT claim or client-supplied role/team/cohort.
 export const AUDIENCES = ['organization', 'cohort', 'team'];
-export const POST_TYPES = ['text', 'photo', 'meme', 'achievement', 'event', 'announcement','video'];
+export const POST_TYPES = ['text', 'photo', 'meme', 'achievement', 'event', 'announcement','video','reel'];
+export const isVideoType = type => type === 'video' || type === 'reel';
+// Apply the feed kind before skip/limit, not in the client. Older normal posts
+// keep their existing type and never need a data migration.
+export const matchesFeed = (post,kind) => kind === 'reels' ? post.type === 'reel' : post.type !== 'reel';
+export const feedKindFilter = kind => ({type:kind === 'reels' ? 'reel' : {$ne:'reel'}});
 const groupValue = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 80 ? value : null;
 const membershipOrgId = membership => String(membership?.organizationId?._id ?? membership?.organizationId ?? '');
 export function isActiveMember(membership, organizationId) {

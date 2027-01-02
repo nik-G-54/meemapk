@@ -1,6 +1,6 @@
 import { Account, Organization, Membership, Post, Comment } from './models.js';
 import mongoose from 'mongoose';
-import { mongoPostScope } from './policy.js';
+import { mongoPostScope, feedKindFilter } from './policy.js';
 
 const postQuery = (query) => query.populate('authorId', 'username').lean();
 const commentQuery = (query) => query.populate('authorId', 'username').lean();
@@ -18,7 +18,7 @@ export const mongoStore = {
   accountById: (id) => Account.findById(id).lean(),
   memberships: (userId) => Membership.find({ userId, active: true }).populate('organizationId', 'name slug description').lean(),
   membership: (userId, organizationId) => Membership.findOne({ userId, organizationId, active: true }).populate('organizationId', 'name slug description').lean(),
-  listPosts: async (organizationId, membership, skip, limit) => addCounts(await postQuery(Post.find(mongoPostScope(organizationId, membership)).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(limit))),
+  listPosts: async (organizationId, membership, skip, limit, kind = 'home') => addCounts(await postQuery(Post.find({...mongoPostScope(organizationId, membership),...feedKindFilter(kind)}).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(limit))),
   getPost: async (organizationId, membership, postId) => {
     const p = await postQuery(Post.findOne(mongoPostScope(organizationId, membership, postId)));
     return p ? (await addCounts([p]))[0] : null;
@@ -32,12 +32,12 @@ export const mongoStore = {
     return p?.photo && p.photoType ? { data: Buffer.from(p.photo), type: p.photoType } : null;
   },
   poster: async (organizationId,membership,postId) => {
-    const p = await Post.findOne({...mongoPostScope(organizationId,membership,postId),type:'video'}).select({videoPosterBytes:1,videoPoster:1});
+    const p = await Post.findOne({...mongoPostScope(organizationId,membership,postId),type:{$in:['video','reel']}}).select({videoPosterBytes:1,videoPoster:1});
     const bytes = p?.videoPoster ? Buffer.from(p.videoPoster) : null;
     return bytes && bytes.length === p.videoPosterBytes ? bytes : null;
   },
   saveVideoPreview: async (organizationId,membership,postId,processed) => {
-    const scope = {...mongoPostScope(organizationId,membership,postId),type:'video'};
+    const scope = {...mongoPostScope(organizationId,membership,postId),type:{$in:['video','reel']}};
     await Post.updateOne({$and:[scope,{$or:[
       {videoPosterBytes:{$exists:false}},{videoPosterBytes:{$lte:0}},
       {videoDurationMs:{$exists:false}},{videoDurationMs:{$lte:0}},
@@ -48,7 +48,7 @@ export const mongoStore = {
     return mongoStore.getPost(organizationId,membership,postId);
   },
   video: async (organizationId, membership, postId) => {
-    const p = await Post.findOne({...mongoPostScope(organizationId, membership, postId), type:'video'}).select({videoBytes:1,video:1});
+    const p = await Post.findOne({...mongoPostScope(organizationId, membership, postId), type:{$in:['video','reel']}}).select({videoBytes:1,video:1});
     const bytes = p?.video ? Buffer.from(p.video) : null;
     return bytes && p.videoBytes === bytes.length ? bytes : null;
   },

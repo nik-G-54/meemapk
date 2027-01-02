@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { AUDIENCES, POST_TYPES } from './policy.js';
+import { AUDIENCES, POST_TYPES, isVideoType } from './policy.js';
 import { MAX_VIDEO_BYTES } from './video.js';
 import { MAX_POSTER_BYTES } from './video-poster.js';
 const { Schema } = mongoose;
@@ -34,16 +34,19 @@ const post = new Schema({
   audienceGroup: { type: String, default: '', maxlength: 80, validate: { validator: function(value) { return this.audience === 'organization' ? value === '' : typeof value === 'string' && value.trim().length > 0; }, message: 'Audience group must match audience type' } },
   photoType: { type: String, default: '' },
   photo: { type: Buffer, select: false },
-  videoBytes: { type: Number, default: 0, min: 0, max: MAX_VIDEO_BYTES, validate: { validator: function(n) { return Number.isInteger(n) && (this.type === 'video' ? n > 0 : n === 0); }, message: 'Invalid video byte length' } },
+  videoBytes: { type: Number, default: 0, min: 0, max: MAX_VIDEO_BYTES, validate: { validator: function(n) { return Number.isInteger(n) && (isVideoType(this.type) ? n > 0 : n === 0); }, message: 'Invalid video byte length' } },
   video: { type: Buffer, select: false },
   videoPoster: { type: Buffer, select: false },
   videoPosterBytes: { type: Number, default: 0, min: 0, max: MAX_POSTER_BYTES },
-  videoDurationMs: { type: Number, default: 0, min: 0, max: 3600000 },
+  videoDurationMs: { type: Number, default: 0, min: 0, max: 3600000, validate: {validator: function(n){return this.type !== 'reel' || (Number.isInteger(n) && n >= 1000 && n <= 60000);},message:'Invalid reel duration'} },
   videoCoverMs: { type: Number, default: 0, min: 0, max: 3600000 },
   likes: [{ type: Schema.Types.ObjectId, ref: 'ConnectAccount' }],
 }, { timestamps: true });
 post.index({ organizationId: 1, audience: 1, createdAt: -1, _id: -1 });
 post.index({ organizationId: 1, audience: 1, audienceGroup: 1, createdAt: -1, _id: -1 });
+// Dedicated reel queries retain tenant and audience prefixes.
+post.index({ organizationId: 1, type: 1, audience: 1, createdAt: -1, _id: -1 });
+post.index({ organizationId: 1, type: 1, audience: 1, audienceGroup: 1, createdAt: -1, _id: -1 });
 const comment = new Schema({
   organizationId: id('ConnectOrganization'),
   postId: id('ConnectPost'),

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { demoFixtures } from './fixtures.js';
-import { canViewPost } from './policy.js';
+import { canViewPost, isVideoType, matchesFeed } from './policy.js';
 
 const newId = () => randomBytes(12).toString('hex');
 export async function createMemoryStore() {
@@ -22,7 +22,7 @@ export async function createMemoryStore() {
       const m = data.memberships.find(m => m.userId === userId && m.organizationId === organizationId && m.active);
       return m ? decorateMember(m) : null;
     },
-    listPosts: async (organizationId, membership, skip, limit) => data.posts.filter(p => canViewPost(p, membership, organizationId)).sort((a,b) => b.createdAt-a.createdAt || b._id.localeCompare(a._id)).slice(skip, skip+limit).map(decoratePost),
+    listPosts: async (organizationId, membership, skip, limit, kind = 'home') => data.posts.filter(p => canViewPost(p, membership, organizationId) && matchesFeed(p,kind)).sort((a,b) => b.createdAt-a.createdAt || b._id.localeCompare(a._id)).slice(skip, skip+limit).map(decoratePost),
     getPost: async (organizationId, membership, postId) => {
       const p = scoped(organizationId, membership, postId);
       return p ? decoratePost(p) : null;
@@ -38,11 +38,11 @@ export async function createMemoryStore() {
     },
     poster: async (organizationId, membership, postId) => {
       const p = scoped(organizationId, membership, postId);
-      return p?.type === 'video' && p.videoPoster && p.videoPosterBytes === p.videoPoster.length ? p.videoPoster : null;
+      return isVideoType(p?.type) && p.videoPoster && p.videoPosterBytes === p.videoPoster.length ? p.videoPoster : null;
     },
     saveVideoPreview: async (organizationId,membership,postId,processed) => {
       const p = scoped(organizationId,membership,postId);
-      if (p?.type !== 'video') return null;
+      if (!isVideoType(p?.type)) return null;
       if (!p.videoPosterBytes || !(p.videoDurationMs > 0)) Object.assign(p,{
         videoPoster:processed.poster,videoPosterBytes:processed.poster.length,
         videoDurationMs:processed.durationMs,videoCoverMs:processed.coverMs,
@@ -51,7 +51,7 @@ export async function createMemoryStore() {
     },
     video: async (organizationId, membership, postId) => {
       const p = scoped(organizationId, membership, postId);
-      return p?.type === 'video' && p.video && p.videoBytes === p.video.length ? p.video : null;
+      return isVideoType(p?.type) && p.video && p.videoBytes === p.video.length ? p.video : null;
     },
     setLike: async (organizationId, membership, postId, userId, liked) => {
       const p = scoped(organizationId, membership, postId);
