@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import mongoose from 'mongoose';
+import { createMediaStorage } from './connect/media-storage.js';
 import { randomBytes } from 'node:crypto';
 import { createConnectApp } from './connect/app.js';
 import { createMemoryStore } from './connect/memory-store.js';
@@ -20,7 +21,9 @@ async function start() {
     store = mongoStore;
     secret = process.env.CONNECT_JWT_SECRET;
   }
-  const app = createConnectApp({store,secret,demo});
+  if(!demo&&!process.env.CONNECT_MEDIA_DIR)throw new Error('Set CONNECT_MEDIA_DIR to a dedicated persistent private directory (mode 700).');
+  const media=createMediaStorage({directory:demo?undefined:process.env.CONNECT_MEDIA_DIR});
+  const app = createConnectApp({store,secret,demo,media});
   app.listen(port,'0.0.0.0',()=>{
     console.log('Meem Connect API on port '+port+' ('+(demo?'DEMO: in-memory fictional data; resets on restart':'MongoDB')+')');
     if(demo) console.log('Use only synthetic test content on a trusted LAN. Never expose the demo to the internet.');

@@ -10,7 +10,7 @@ export async function createMemoryStore() {
   const scoped = (organizationId, membership, postId) => data.posts.find(p => p._id === postId && canViewPost(p, membership, organizationId));
   const decorateMember = m => ({ ...m, organizationId: org(m.organizationId) });
   const decoratePost = p => {
-    const { photo: _photo, video: _video, videoPoster: _poster, ...rest } = p;
+    const { photo: _photo, video: _video, videoPoster: _poster, videoKey: _key, ...rest } = p;
     return { ...rest, likes: [...p.likes], authorId: account(p.authorId), commentCount: data.comments.filter(c => c.organizationId === p.organizationId && c.postId === p._id).length };
   };
   const decorateComment = c => ({ ...c, authorId: account(c.authorId) });
@@ -48,6 +48,10 @@ export async function createMemoryStore() {
         videoDurationMs:processed.durationMs,videoCoverMs:processed.coverMs,
       });
       return decoratePost(p);
+    },
+    videoReference: async (organizationId,membership,postId)=>{
+      const p=scoped(organizationId,membership,postId);
+      return isVideoType(p?.type)&&p.videoKey?{key:p.videoKey,bytes:p.videoBytes}:null;
     },
     video: async (organizationId, membership, postId) => {
       const p = scoped(organizationId, membership, postId);

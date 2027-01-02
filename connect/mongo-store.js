@@ -47,6 +47,10 @@ export const mongoStore = {
     }},{runValidators:true});
     return mongoStore.getPost(organizationId,membership,postId);
   },
+  videoReference: async (organizationId,membership,postId)=>{
+    const p=await Post.findOne({...mongoPostScope(organizationId,membership,postId),type:{$in:['video','reel']}}).select({videoKey:1,videoBytes:1}).lean();
+    return p?.videoKey?{key:p.videoKey,bytes:p.videoBytes}:null;
+  },
   video: async (organizationId, membership, postId) => {
     const p = await Post.findOne({...mongoPostScope(organizationId, membership, postId), type:{$in:['video','reel']}}).select({videoBytes:1,video:1});
     const bytes = p?.video ? Buffer.from(p.video) : null;

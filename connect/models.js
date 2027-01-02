@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { AUDIENCES, POST_TYPES, isVideoType } from './policy.js';
 import { MAX_VIDEO_BYTES } from './video.js';
+import { MEDIA_LIMITS } from './media-storage.js';
 import { MAX_POSTER_BYTES } from './video-poster.js';
 const { Schema } = mongoose;
 const id = (ref) => ({ type: Schema.Types.ObjectId, ref, required: true });
@@ -34,8 +35,9 @@ const post = new Schema({
   audienceGroup: { type: String, default: '', maxlength: 80, validate: { validator: function(value) { return this.audience === 'organization' ? value === '' : typeof value === 'string' && value.trim().length > 0; }, message: 'Audience group must match audience type' } },
   photoType: { type: String, default: '' },
   photo: { type: Buffer, select: false },
-  videoBytes: { type: Number, default: 0, min: 0, max: MAX_VIDEO_BYTES, validate: { validator: function(n) { return Number.isInteger(n) && (isVideoType(this.type) ? n > 0 : n === 0); }, message: 'Invalid video byte length' } },
+  videoBytes: { type: Number, default: 0, min: 0, max: MEDIA_LIMITS.videoBytes, validate: { validator: function(n) { return Number.isInteger(n) && (isVideoType(this.type) ? n > 0 && n <= (this.videoKey ? (this.type==='reel'?MEDIA_LIMITS.reelBytes:MEDIA_LIMITS.videoBytes) : MAX_VIDEO_BYTES) : n === 0); }, message: 'Invalid video byte length' } },
   video: { type: Buffer, select: false },
+  videoKey: { type: String, select: false, match: /^[a-f0-9]{32}$/ },
   videoPoster: { type: Buffer, select: false },
   videoPosterBytes: { type: Number, default: 0, min: 0, max: MAX_POSTER_BYTES },
   videoDurationMs: { type: Number, default: 0, min: 0, max: 3600000, validate: {validator: function(n){return this.type !== 'reel' || (Number.isInteger(n) && n >= 1000 && n <= 60000);},message:'Invalid reel duration'} },

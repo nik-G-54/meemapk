@@ -3,10 +3,11 @@ import cors from 'cors';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import multer from 'multer';
-import { MAX_VIDEO_BYTES, isMp4, sendVideo } from './video.js';
-import { createVideoPoster, parseCoverMs, VideoPosterError } from './video-poster.js';
+import { sendVideo } from './video.js';
+import { createVideoPoster, createVideoPosterFile, parseCoverMs, VideoPosterError } from './video-poster.js';
 import { AUDIENCES, POST_TYPES, canPublishType, resolveAudience, isActiveMember, isVideoType } from './policy.js';
 
+import { createMediaStorage, MEDIA_LIMITS, MediaStorageError, sendStoredVideo } from './media-storage.js';
 import { reelLimits } from './reels.js';
 
 const isId = value => typeof value === 'string' && /^[0-9a-f]{24}$/i.test(value);
@@ -32,7 +33,7 @@ const postView = (p, userId) => ({
 });
 const commentView = c => ({ id: String(c._id), author: authorView(c.authorId), text: c.text, createdAt: c.createdAt });
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 4 * 1024 * 1024, files: 1, fields: 5, fieldSize: 4096 } }).single('image');
-const uploadVideo = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_VIDEO_BYTES, files: 1, fields: 3, fieldSize: 4096 } }).single('video');
+const uploadVideo = max => multer({ storage: multer.diskStorage({destination:(req,_file,cb)=>cb(null,req.mediaStage),filename:(_req,_file,cb)=>cb(null,'video.mp4')}),limits:{fileSize:max,files:1,fields:3,fieldSize:4096,parts:5} }).single('video');
 const imageType = bytes => {
   if (bytes.length >= 8 && bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) return 'image/png';
   if (bytes.length >= 4 && bytes[0]===255 && bytes[1]===216 && bytes[2]===255) return 'image/jpeg';
@@ -42,7 +43,7 @@ const imageType = bytes => {
 const validFields = (body, allowed) => body && typeof body === 'object' && !Array.isArray(body) && Object.keys(body).every(k => allowed.includes(k));
 const fail = (res, status, error) => res.status(status).json({ error });
 
-export function createConnectApp({ store, secret, demo = false, reelConfig = reelLimits() }) {
+export function createConnectApp({ store, secret, demo = false, reelConfig = reelLimits(), media = createMediaStorage() }) {
   if (typeof secret !== 'string' || secret.length < 32) throw new Error('A JWT secret of at least 32 characters is required');
   const app = express();
   app.disable('x-powered-by');
@@ -55,7 +56,7 @@ export function createConnectApp({ store, secret, demo = false, reelConfig = ree
   });
   app.get('/api/health', (_req, res) => res.json({ status: 'ok', app: 'meem-connect', mode: demo ? 'demo' : 'mongo' }));
   const router = express.Router();
-  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 4, previewRevision: 2, reelsRevision: 1, reelLimits: reelConfig }));
+  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 4, previewRevision: 2, reelsRevision: 1, reelLimits: reelConfig, mediaRevision:1, mediaLimits:MEDIA_LIMITS }));
   // Existing JWTs and public registration are intentionally not accepted.
   const auth = async (req, res, next) => {
     try {
@@ -129,6 +130,8 @@ export function createConnectApp({ store, secret, demo = false, reelConfig = ree
     if (previewJobs.has(key)) return previewJobs.get(key);
     if (previewJobs.size >= 2) throw new VideoPosterError(503,'Preview processor busy. Try again shortly.');
     const job = (async () => {
+      const ref=await store.videoReference(req.orgId,req.membership,req.postId);
+      if(ref){const handle=await media.open(ref);await handle.close();return createVideoPosterFile(media.filePath(ref.key),ref.bytes,req.post.videoPosterBytes?req.post.videoCoverMs:undefined,req.post.type==='reel'?reelConfig:undefined,MEDIA_LIMITS.videoBytes);}
       const video = await store.video(req.orgId,req.membership,req.postId);
       if (!video) throw new VideoPosterError(404,'Video not found');
       return createVideoPoster(video,req.post.videoPosterBytes ? req.post.videoCoverMs : undefined);
@@ -171,24 +174,37 @@ export function createConnectApp({ store, secret, demo = false, reelConfig = ree
     const scope = resolveAudience(req.membership,req.orgId,audience);
     if (!scope) return fail(res,403,'You do not belong to the requested audience group');
     if (!req.file) return fail(res,400,'Attach an MP4 video');
-    if (!isMp4(req.file.buffer)) return fail(res,415,'Choose a valid MP4 video (10 MB maximum)');
     const coverMs = parseCoverMs(req.body.coverMs);
-    const processed = await createVideoPoster(req.file.buffer,coverMs,type==='reel'?reelConfig:undefined);
+    const processed = await createVideoPosterFile(req.file.path,req.file.size,coverMs,type==='reel'?reelConfig:undefined,type==='reel'?MEDIA_LIMITS.reelBytes:MEDIA_LIMITS.videoBytes);
     // Processing crosses an asynchronous boundary. Recheck the current membership
     // and group instead of allowing a revoked or changed scope to publish.
     const current = await store.membership(req.userId,req.orgId);
     const currentScope = current && isActiveMember(current,req.orgId) ? resolveAudience(current,req.orgId,audience) : null;
     if (!currentScope || currentScope.audience!==scope.audience || currentScope.audienceGroup!==scope.audienceGroup) return fail(res,403,'Your membership changed. Retry with a permitted audience.');
-    const post = await store.createPost({
+    if(req.aborted||res.destroyed)return;
+    const videoKey=await media.commit(req.file.path,req.file.size);
+    let post;
+    try{post = await store.createPost({
       organizationId:req.orgId,authorId:req.userId,caption:caption.trim(),type,...currentScope,
-      videoBytes:req.file.buffer.length,video:req.file.buffer,
+      videoBytes:req.file.size,videoKey,
       videoPosterBytes:processed.poster.length,videoPoster:processed.poster,
       videoDurationMs:processed.durationMs,videoCoverMs:processed.coverMs,
     },current);
+    }catch(error){if(demo)await media.remove(videoKey,req.file.size);throw error;}
     res.status(201).json({post:postView(post,req.userId)});
   };
-  org.post('/posts/video',uploadVideo,publishVideo('video'));
-  org.post('/posts/reel',uploadVideo,publishVideo('reel'));
+  const withVideo=type=>async(req,res)=>media.withStage(async dir=>{
+    req.mediaStage=dir;
+    const parser=uploadVideo(type==='reel'?MEDIA_LIMITS.reelBytes:MEDIA_LIMITS.videoBytes);
+    await new Promise((resolve,reject)=>{
+      const aborted=()=>reject(new MediaStorageError(400,'Upload interrupted'));
+      req.once('aborted',aborted);
+      parser(req,res,error=>{req.off('aborted',aborted);error?reject(error):resolve();});
+    });
+    if(!req.aborted&&!res.destroyed)await publishVideo(type)(req,res);
+  });
+  org.post('/posts/video',withVideo('video'));
+  org.post('/posts/reel',withVideo('reel'));
   org.get('/posts/:postId',requirePost,(req,res) => res.json({post:postView(req.post,req.userId)}));
   org.get('/posts/:postId/photo',requirePost,async (req,res) => {
     const photo = await store.photo(req.orgId,req.membership,req.postId);
@@ -215,6 +231,8 @@ export function createConnectApp({ store, secret, demo = false, reelConfig = ree
     res.set('Content-Type','image/jpeg').send(poster);
   });
   org.get('/posts/:postId/video',requirePost,async (req,res) => {
+    const ref=await store.videoReference(req.orgId,req.membership,req.postId);
+    if(ref)return sendStoredVideo(req,res,media,ref);
     const video = await store.video(req.orgId,req.membership,req.postId);
     if (!video) return fail(res,404,'Video not found');
     return sendVideo(req,res,video);
@@ -234,8 +252,9 @@ export function createConnectApp({ store, secret, demo = false, reelConfig = ree
   app.use('/api/connect',router);
   app.use((_req,res)=>fail(res,404,'Route not found'));
   app.use((err,_req,res,_next)=>{
-    if (err instanceof VideoPosterError) return fail(res,err.status,err.message);
-    if (err instanceof multer.MulterError) return fail(res,err.code==='LIMIT_FILE_SIZE'?413:400,/\/posts\/(video|reel)$/.test(_req.path) ? 'Invalid video upload (10 MB maximum)' : 'Invalid image upload (4 MB maximum)');
+    if(res.headersSent||res.destroyed)return _next(err);
+    if (err instanceof VideoPosterError || err instanceof MediaStorageError) return fail(res,err.status,err.message);
+    if (err instanceof multer.MulterError) return fail(res,err.code==='LIMIT_FILE_SIZE'?413:400,/\/posts\/(video|reel)$/.test(_req.path) ? (_req.path.endsWith('/reel')?'Invalid reel upload (20 MB maximum)':'Invalid video upload (50 MB maximum)') : 'Invalid image upload (4 MB maximum)');
     if (err.status === 413) return fail(res,413,'Request too large');
     if (err instanceof SyntaxError && err.status===400) return fail(res,400,'Invalid JSON');
     console.error('Connect request failed:',err.name);
