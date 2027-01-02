@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MAX_VIDEO_BYTES, isMp4 } from './video.js';
+import { reelDurationAllowed } from './reels.js';
 
 const run = promisify(execFile);
 export const MAX_POSTER_BYTES = 512 * 1024;
@@ -31,14 +32,11 @@ export function chooseCoverMs(durationMs, requested) {
 // Fragmented/mobile MP4s may report N/A at the container level while
 // ffprobe still reports a valid video-stream duration.
 export function readDurationMs(formatDuration,streamDuration) {
-  for (const value of [formatDuration,streamDuration]) {
-    const ms=Math.round(Number(value)*1000);
-    if (Number.isSafeInteger(ms)&&ms>0) {
-      if(ms>MAX_DURATION_MS)throw new VideoPosterError(415,'Invalid video duration');
-      return ms;
-    }
-  }
-  throw new VideoPosterError(415,'Invalid video duration');
+  const measured = [formatDuration,streamDuration].map(value=>Math.round(Number(value)*1000)).filter(ms=>Number.isSafeInteger(ms)&&ms>0);
+  const duration = Math.max(...measured);
+  // Do not trust a short container declaration if the actual video stream is longer.
+  if (!Number.isSafeInteger(duration) || duration > MAX_DURATION_MS) throw new VideoPosterError(415,'Invalid video duration');
+  return duration;
 }
 async function mediaCommand(program,args) {
   try {
@@ -51,7 +49,7 @@ async function mediaCommand(program,args) {
 }
 
 /** Decode one bounded image using local, fixed-argument tools; no shell or external URLs. */
-export async function createVideoPoster(bytes,requestedMs) {
+export async function createVideoPoster(bytes,requestedMs,durationLimits) {
   if (!Buffer.isBuffer(bytes) || bytes.length > MAX_VIDEO_BYTES || !isMp4(bytes)) throw new VideoPosterError(415,'Choose a valid MP4 video (10 MB maximum)');
   if (active >= MAX_PROCESSORS) throw new VideoPosterError(503,'Video processor busy. Try again shortly.');
   active++;
@@ -65,6 +63,7 @@ export async function createVideoPoster(bytes,requestedMs) {
     try { probe = JSON.parse(stdout); } catch { throw new VideoPosterError(415,'Could not inspect video metadata'); }
     const stream = probe.streams?.[0];
     const durationMs = readDurationMs(probe.format?.duration,stream?.duration);
+    if(durationLimits&&!reelDurationAllowed(durationMs,durationLimits))throw new VideoPosterError(422,'Reels must be '+durationLimits.minMs/1000+'–'+durationLimits.maxMs/1000+' seconds long.');
     if (!stream || !Number.isInteger(stream.width) || !Number.isInteger(stream.height) || stream.width < 1 || stream.height < 1 || stream.width*stream.height > 4096*4096) throw new VideoPosterError(415,'Video dimensions are unsupported');
     let coverMs = chooseCoverMs(durationMs,requestedMs);
     const extract = async ms => {

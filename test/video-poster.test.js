@@ -27,6 +27,7 @@ test('unavailable container duration falls back to measured video stream',()=>{
   assert.equal(readDurationMs('N/A','4.000'),4000);
   assert.equal(readDurationMs('0','1.5'),1500);
   assert.equal(readDurationMs('4.000','3.999'),4000);
+  assert.equal(readDurationMs('3','61'),61000);
   assert.throws(()=>readDurationMs('N/A','N/A'),VideoPosterError);
   assert.throws(()=>readDurationMs('7200','4'),VideoPosterError);
 });

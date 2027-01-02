@@ -7,7 +7,7 @@ import { MAX_VIDEO_BYTES, isMp4, sendVideo } from './video.js';
 import { createVideoPoster, parseCoverMs, VideoPosterError } from './video-poster.js';
 import { AUDIENCES, POST_TYPES, canPublishType, resolveAudience, isActiveMember, isVideoType } from './policy.js';
 
-import { reelLimits, reelDurationAllowed } from './reels.js';
+import { reelLimits } from './reels.js';
 
 const isId = value => typeof value === 'string' && /^[0-9a-f]{24}$/i.test(value);
 const userView = user => ({ id: String(user._id), email: user.email, username: user.username });
@@ -173,8 +173,7 @@ export function createConnectApp({ store, secret, demo = false, reelConfig = ree
     if (!req.file) return fail(res,400,'Attach an MP4 video');
     if (!isMp4(req.file.buffer)) return fail(res,415,'Choose a valid MP4 video (10 MB maximum)');
     const coverMs = parseCoverMs(req.body.coverMs);
-    const processed = await createVideoPoster(req.file.buffer,coverMs);
-    if (type === 'reel' && !reelDurationAllowed(processed.durationMs,reelConfig)) return fail(res,422,'Reels must be '+reelConfig.minMs/1000+'–'+reelConfig.maxMs/1000+' seconds long.');
+    const processed = await createVideoPoster(req.file.buffer,coverMs,type==='reel'?reelConfig:undefined);
     // Processing crosses an asynchronous boundary. Recheck the current membership
     // and group instead of allowing a revoked or changed scope to publish.
     const current = await store.membership(req.userId,req.orgId);
