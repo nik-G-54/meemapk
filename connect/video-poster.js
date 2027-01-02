@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MAX_VIDEO_BYTES, isMp4 } from './video.js';
+import { MAX_VIDEO_BYTES, isMp4, isMp4File } from './video.js';
 import { reelDurationAllowed } from './reels.js';
 
 const run = promisify(execFile);
@@ -51,13 +51,20 @@ async function mediaCommand(program,args) {
 /** Decode one bounded image using local, fixed-argument tools; no shell or external URLs. */
 export async function createVideoPoster(bytes,requestedMs,durationLimits) {
   if (!Buffer.isBuffer(bytes) || bytes.length > MAX_VIDEO_BYTES || !isMp4(bytes)) throw new VideoPosterError(415,'Choose a valid MP4 video (10 MB maximum)');
+  return processPoster(bytes,requestedMs,durationLimits);
+}
+export async function createVideoPosterFile(path,size,requestedMs,durationLimits,maxBytes) {
+  if(!await isMp4File(path,size,maxBytes))throw new VideoPosterError(415,'Choose a valid MP4 video');
+  return processPoster(path,requestedMs,durationLimits);
+}
+async function processPoster(source,requestedMs,durationLimits) {
   if (active >= MAX_PROCESSORS) throw new VideoPosterError(503,'Video processor busy. Try again shortly.');
   active++;
   let dir;
   try {
     dir = await mkdtemp(join(tmpdir(),'meem-poster-'));
-    const input = join(dir,'video.mp4'), output = join(dir,'cover.jpg');
-    await writeFile(input,bytes,{mode:0o600});
+    const input = typeof source==='string'?source:join(dir,'video.mp4'), output = join(dir,'cover.jpg');
+    if(Buffer.isBuffer(source))await writeFile(input,source,{mode:0o600});
     const {stdout} = await mediaCommand('ffprobe',['-v','error','-protocol_whitelist','file','-select_streams','v:0','-show_entries','stream=width,height,duration:format=duration','-of','json',input]);
     let probe;
     try { probe = JSON.parse(stdout); } catch { throw new VideoPosterError(415,'Could not inspect video metadata'); }
