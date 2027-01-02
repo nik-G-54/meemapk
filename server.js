@@ -14,7 +14,7 @@ async function start() {
   if (demo && process.env.NODE_ENV === 'production') throw new Error('Demo server cannot run in production');
   const production=process.env.NODE_ENV==='production';
   const allowedOrigins=demo?null:(process.env.CONNECT_ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean);
-  for(const origin of allowedOrigins){const url=new URL(origin);if(url.origin!==origin||!['https:','http:'].includes(url.protocol)||(production&&url.protocol!=='https:'))throw new Error('Invalid CONNECT_ALLOWED_ORIGINS');}
+  for(const origin of allowedOrigins||[]){const url=new URL(origin);if(url.origin!==origin||!['https:','http:'].includes(url.protocol)||(production&&url.protocol!=='https:'))throw new Error('Invalid CONNECT_ALLOWED_ORIGINS');}
   if(production&&(!process.env.CONNECT_PUBLIC_URL||new URL(process.env.CONNECT_PUBLIC_URL).protocol!=='https:'))throw new Error('Production requires HTTPS CONNECT_PUBLIC_URL behind a TLS reverse proxy');
   let store, secret;
   if (demo) {
