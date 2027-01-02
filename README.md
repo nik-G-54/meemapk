@@ -1,4 +1,6 @@
-# Meem Connect API — Phase 4B
+# Meem Connect API — Phase 5D
+
+Latest release candidate: offline text idempotency, server-owned access/refresh sessions, allowlisted CORS and deployment settings. See [Phase 5 notes](PHASE5.md). Earlier phase descriptions below are historical.
 
 A private organization social platform, evolved from MemeReels. This is an interview MVP, not an official BDCOE deployment or production-ready service.
 
