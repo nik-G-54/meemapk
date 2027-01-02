@@ -8,6 +8,7 @@ import { createVideoPoster, createVideoPosterFile, parseCoverMs, VideoPosterErro
 import { AUDIENCES, POST_TYPES, canPublishType, resolveAudience, isActiveMember, isVideoType } from './policy.js';
 
 import { createMediaStorage, MEDIA_LIMITS, MediaStorageError, sendStoredVideo } from './media-storage.js';
+import { renderArtwork, studioDurations, STUDIO_MOTIONS } from './studio-reel.js';
 import { reelLimits } from './reels.js';
 
 const isId = value => typeof value === 'string' && /^[0-9a-f]{24}$/i.test(value);
@@ -56,7 +57,7 @@ export function createConnectApp({ store, secret, demo = false, reelConfig = ree
   });
   app.get('/api/health', (_req, res) => res.json({ status: 'ok', app: 'meem-connect', mode: demo ? 'demo' : 'mongo' }));
   const router = express.Router();
-  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 4, previewRevision: 2, reelsRevision: 1, reelLimits: reelConfig, mediaRevision:1, mediaLimits:MEDIA_LIMITS }));
+  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 4, previewRevision: 2, reelsRevision: 1, reelLimits: reelConfig, mediaRevision:1, mediaLimits:MEDIA_LIMITS, studioRevision:1, studioDurations:studioDurations(reelConfig) }));
   // Existing JWTs and public registration are intentionally not accepted.
   const auth = async (req, res, next) => {
     try {
@@ -176,23 +177,26 @@ export function createConnectApp({ store, secret, demo = false, reelConfig = ree
     if (!req.file) return fail(res,400,'Attach an MP4 video');
     const coverMs = parseCoverMs(req.body.coverMs);
     const processed = await createVideoPosterFile(req.file.path,req.file.size,coverMs,type==='reel'?reelConfig:undefined,type==='reel'?MEDIA_LIMITS.reelBytes:MEDIA_LIMITS.videoBytes);
+    return persistVideo(req,res,{type,caption,audience,scope,file:req.file,processed});
+  };
+  async function persistVideo(req,res,{type,caption,audience,scope,file,processed}){
     // Processing crosses an asynchronous boundary. Recheck the current membership
     // and group instead of allowing a revoked or changed scope to publish.
     const current = await store.membership(req.userId,req.orgId);
     const currentScope = current && isActiveMember(current,req.orgId) ? resolveAudience(current,req.orgId,audience) : null;
     if (!currentScope || currentScope.audience!==scope.audience || currentScope.audienceGroup!==scope.audienceGroup) return fail(res,403,'Your membership changed. Retry with a permitted audience.');
     if(req.aborted||res.destroyed)return;
-    const videoKey=await media.commit(req.file.path,req.file.size);
+    const videoKey=await media.commit(file.path,file.size);
     let post;
     try{post = await store.createPost({
       organizationId:req.orgId,authorId:req.userId,caption:caption.trim(),type,...currentScope,
-      videoBytes:req.file.size,videoKey,
+      videoBytes:file.size,videoKey,
       videoPosterBytes:processed.poster.length,videoPoster:processed.poster,
       videoDurationMs:processed.durationMs,videoCoverMs:processed.coverMs,
     },current);
-    }catch(error){if(demo)await media.remove(videoKey,req.file.size);throw error;}
+    }catch(error){if(demo)await media.remove(videoKey,file.size);throw error;}
     res.status(201).json({post:postView(post,req.userId)});
-  };
+  }
   const withVideo=type=>async(req,res)=>media.withStage(async dir=>{
     req.mediaStage=dir;
     const parser=uploadVideo(type==='reel'?MEDIA_LIMITS.reelBytes:MEDIA_LIMITS.videoBytes);
@@ -205,6 +209,28 @@ export function createConnectApp({ store, secret, demo = false, reelConfig = ree
   });
   org.post('/posts/video',withVideo('video'));
   org.post('/posts/reel',withVideo('reel'));
+  // Bounded one-request render+publish; the shared audience is rechecked after rendering.
+  org.post('/posts/studio-reel',async(req,res)=>media.withStage(async dir=>{
+    await new Promise((resolve,reject)=>upload(req,res,error=>error?reject(error):resolve()));
+    if(!validFields(req.body,['caption','audience','seconds','motion']))return fail(res,400,'Unexpected studio fields');
+    const {caption='',audience='organization',seconds,motion}=req.body;
+    if(typeof caption!=='string'||caption.trim().length>1000||!AUDIENCES.includes(audience))return fail(res,400,'Invalid reel draft');
+    if(typeof seconds!=='string'||!/^\d{1,2}$/.test(seconds)||!studioDurations(reelConfig).includes(Number(seconds))||!STUDIO_MOTIONS.includes(motion))return fail(res,400,'Choose a supported duration and motion.');
+    const scope=resolveAudience(req.membership,req.orgId,audience);
+    if(!scope)return fail(res,403,'You do not belong to the requested audience group');
+    if(!req.file||!['image/png','image/jpeg'].includes(imageType(req.file.buffer)))return fail(res,415,'Attach a JPEG or PNG artwork');
+    if(req.aborted||res.destroyed)return;
+    const controller=new AbortController();
+    const cancel=()=>controller.abort();
+    res.once('close',cancel);
+    try{
+      const file=await renderArtwork(dir,req.file.buffer,Number(seconds),motion,controller.signal);
+      const processed=await createVideoPosterFile(file.path,file.size,undefined,reelConfig,MEDIA_LIMITS.reelBytes);
+      if(Math.abs(processed.durationMs-Number(seconds)*1000)>100)throw new VideoPosterError(415,'Rendered clip was incomplete. Retry with a shorter duration.');
+      if(!controller.signal.aborted)await persistVideo(req,res,{type:'reel',caption,audience,scope,file,processed});
+    }finally{res.off('close',cancel);}
+  }));
+
   org.get('/posts/:postId',requirePost,(req,res) => res.json({post:postView(req.post,req.userId)}));
   org.get('/posts/:postId/photo',requirePost,async (req,res) => {
     const photo = await store.photo(req.orgId,req.membership,req.postId);
