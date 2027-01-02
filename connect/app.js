@@ -1,4 +1,5 @@
 import express from 'express';
+import { createHash } from 'node:crypto';
 import cors from 'cors';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
@@ -57,7 +58,7 @@ export function createConnectApp({ store, secret, demo = false, reelConfig = ree
   });
   app.get('/api/health', (_req, res) => res.json({ status: 'ok', app: 'meem-connect', mode: demo ? 'demo' : 'mongo' }));
   const router = express.Router();
-  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 4, previewRevision: 2, reelsRevision: 1, reelLimits: reelConfig, mediaRevision:1, mediaLimits:MEDIA_LIMITS, studioRevision:1, studioDurations:studioDurations(reelConfig) }));
+  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 4, previewRevision: 2, reelsRevision: 1, reelLimits: reelConfig, mediaRevision:1, mediaLimits:MEDIA_LIMITS, studioRevision:1, studioDurations:studioDurations(reelConfig), offlineRevision:1 }));
   // Existing JWTs and public registration are intentionally not accepted.
   const auth = async (req, res, next) => {
     try {
@@ -151,6 +152,19 @@ export function createConnectApp({ store, secret, demo = false, reelConfig = ree
   };
   org.get('/feed',listFeed('home'));
   org.get('/reels',listFeed('reels'));
+  // Explicit text-only offline operation. Do not silently widen a changed group.
+  org.post('/posts/offline',async(req,res)=>{
+    if(!validFields(req.body,['operationId','caption','audience','expectedGroup']))return fail(res,400,'Unexpected offline operation fields');
+    const {operationId,caption,audience,expectedGroup}=req.body;
+    if(typeof operationId!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(operationId)||typeof caption!=='string'||!caption.trim()||caption.trim().length>1000||!AUDIENCES.includes(audience)||typeof expectedGroup!=='string'||expectedGroup.length>80)return fail(res,400,'Invalid offline operation');
+    const current=await store.membership(req.userId,req.orgId);
+    const scope=resolveAudience(current,req.orgId,audience);
+    if(!scope||scope.audienceGroup!==expectedGroup)return fail(res,409,'Audience membership changed. Review this update and choose a current audience.');
+    const operationDigest=createHash('sha256').update(JSON.stringify([caption.trim(),audience,expectedGroup])).digest('hex');
+    const result=await store.createOfflinePost({organizationId:req.orgId,authorId:req.userId,caption:caption.trim(),type:'text',...scope,clientOperationId:operationId,operationDigest},current);
+    if(!result?.post)return fail(res,409,'Operation already exists with different content or access.');
+    res.status(result.replayed?200:201).json({post:postView(result.post,req.userId),replayed:result.replayed});
+  });
   org.post('/posts',upload, async (req,res) => {
     if (!validFields(req.body,['caption','type','audience'])) return fail(res,400,'Unexpected post fields');
     const { caption = '', type = req.file ? 'photo' : 'text', audience = 'organization' } = req.body;

@@ -25,7 +25,7 @@ before(async()=>{
   tokenD=(await login('outsider@meem.example')).token;
 });
 after(async()=>{await new Promise(r=>server.close(r));});
-test('declares explicit demo API',async()=>{assert.deepEqual(await (await request('/info')).json(),{app:'meem-connect',demo:true,phase:4,previewRevision:2,reelsRevision:1,reelLimits:{minMs:3000,maxMs:60000},mediaRevision:1,mediaLimits:{videoBytes:52428800,reelBytes:20971520,webBytes:10485760},studioRevision:1,studioDurations:[3,5,8,10,15]});});
+test('declares explicit demo API',async()=>{assert.deepEqual(await (await request('/info')).json(),{app:'meem-connect',demo:true,phase:4,previewRevision:2,reelsRevision:1,reelLimits:{minMs:3000,maxMs:60000},mediaRevision:1,mediaLimits:{videoBytes:52428800,reelBytes:20971520,webBytes:10485760},studioRevision:1,studioDurations:[3,5,8,10,15],offlineRevision:1});});
 test('rejects unauthorized feed and invalid token',async()=>{
   assert.equal((await request(url(IDS.bdcoe)+'/feed')).status,401);
   assert.equal((await request(url(IDS.bdcoe)+'/feed','invalid')).status,401);

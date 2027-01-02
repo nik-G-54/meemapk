@@ -27,6 +27,11 @@ export async function createMemoryStore() {
       const p = scoped(organizationId, membership, postId);
       return p ? decoratePost(p) : null;
     },
+    createOfflinePost: async (input,membership) => {
+      const old=data.posts.find(p=>p.organizationId===input.organizationId&&p.authorId===input.authorId&&p.clientOperationId===input.clientOperationId);
+      if(old)return old.operationDigest===input.operationDigest&&canViewPost(old,membership,input.organizationId)?{post:decoratePost(old),replayed:true}:null;
+      const p={_id:newId(),createdAt:new Date(),likes:[],...input};data.posts.push(p);return {post:decoratePost(p),replayed:false};
+    },
     createPost: async input => {
       const p = { _id: newId(), createdAt: new Date(), likes: [], ...input };
       data.posts.push(p);

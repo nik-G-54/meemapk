@@ -23,6 +23,12 @@ export const mongoStore = {
     const p = await postQuery(Post.findOne(mongoPostScope(organizationId, membership, postId)));
     return p ? (await addCounts([p]))[0] : null;
   },
+  createOfflinePost: async (data,membership) => {
+    // Unique partial index makes retries/concurrent requests atomic; operation and post are one record.
+    try{const p=await Post.create(data);return {post:await mongoStore.getPost(data.organizationId,membership,p._id),replayed:false};}
+    catch(error){if(error.code!==11000)throw error;const p=await Post.findOne({organizationId:data.organizationId,authorId:data.authorId,clientOperationId:data.clientOperationId}).select('+operationDigest').lean();
+      if(!p||p.operationDigest!==data.operationDigest)return null;const visible=await mongoStore.getPost(data.organizationId,membership,p._id);return visible?{post:visible,replayed:true}:null;}
+  },
   createPost: async (data, membership) => {
     const p = await Post.create(data);
     return mongoStore.getPost(data.organizationId, membership, p._id);

@@ -30,6 +30,8 @@ const post = new Schema({
   organizationId: id('ConnectOrganization'),
   authorId: id('ConnectAccount'),
   caption: { type: String, trim: true, default: '', maxlength: 1000 },
+  clientOperationId: { type: String, match: /^[a-f0-9-]{36}$/ },
+  operationDigest: { type: String, select: false, match: /^[a-f0-9]{64}$/ },
   type: { type: String, enum: POST_TYPES, required: true },
   audience: { type: String, enum: AUDIENCES, required: true, default: 'organization' },
   audienceGroup: { type: String, default: '', maxlength: 80, validate: { validator: function(value) { return this.audience === 'organization' ? value === '' : typeof value === 'string' && value.trim().length > 0; }, message: 'Audience group must match audience type' } },
@@ -44,6 +46,7 @@ const post = new Schema({
   videoCoverMs: { type: Number, default: 0, min: 0, max: 3600000 },
   likes: [{ type: Schema.Types.ObjectId, ref: 'ConnectAccount' }],
 }, { timestamps: true });
+post.index({organizationId:1,authorId:1,clientOperationId:1},{unique:true,partialFilterExpression:{clientOperationId:{$type:'string'}}});
 post.index({ organizationId: 1, audience: 1, createdAt: -1, _id: -1 });
 post.index({ organizationId: 1, audience: 1, audienceGroup: 1, createdAt: -1, _id: -1 });
 // Dedicated reel queries retain tenant and audience prefixes.
