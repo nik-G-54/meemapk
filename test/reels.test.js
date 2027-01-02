@@ -126,7 +126,7 @@ test('server rejects actual short and long clips, even if client attempts to for
   assert.equal((await request(org+'/posts/reel',a,form(Buffer.from('not mp4')))).status,415);
   assert.equal((await request(org+'/posts',a,json({caption:'fake reel',type:'reel'}))).status,400);
   assert.equal((await request(org+'/posts/reel',d,form())).status,403);
-  assert.equal((await request(org+'/posts/reel',a,form(Buffer.alloc(10*1024*1024+1)))).status,413);
+  assert.equal((await request(org+'/posts/reel',a,form(Buffer.alloc(20*1024*1024+1)))).status,413);
 });
 test('cohort and organization reel audience still server-derived',async()=>{
   const cohort=(await (await request(org+'/posts/reel',a,form(clip,{audience:'cohort'}))).json()).post;

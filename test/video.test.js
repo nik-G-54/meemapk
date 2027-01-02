@@ -64,7 +64,7 @@ test('video publishing requires valid auth/membership, multipart and server-owne
 test('oversized or spoofed videos rejected without storing posts',async()=>{
   const before=(await (await req(org+'/feed',a)).json()).posts.length;
   assert.equal((await req(org+'/posts/video',a,{method:'POST',body:form(Buffer.from('not an MP4'))})).status,415);
-  assert.equal((await req(org+'/posts/video',a,{method:'POST',body:form(Buffer.alloc(MAX_VIDEO_BYTES+1))})).status,413);
+  assert.equal((await req(org+'/posts/video',a,{method:'POST',body:form(Buffer.alloc(50*1024*1024+1))})).status,413);
   assert.equal((await (await req(org+'/feed',a)).json()).posts.length,before);
 });
 test('valid restricted video upload returns metadata, never media bytes',async()=>{
@@ -119,4 +119,22 @@ test('Mongo model excludes bytes from default reads and validates metadata',asyn
   await new Post(input).validate();
   await assert.rejects(new Post({...input,videoBytes:0}).validate());
   await assert.rejects(new Post({...input,videoBytes:MAX_VIDEO_BYTES+1}).validate());
+});
+
+test('larger than legacy limit is delivered from disk with exact ranges',async()=>{
+  // Legal MP4 free box makes a bounded synthetic fixture without real media.
+  const padding=Buffer.alloc(11*1024*1024);
+  padding.writeUInt32BE(padding.length,0);padding.write('free',4);
+  const large=Buffer.concat([clip,padding]);
+  const r=await req(org+'/posts/video',a,{method:'POST',body:form(large)});
+  assert.equal(r.status,201,await r.clone().text());const added=(await r.json()).post;
+  assert.equal(added.videoBytes,large.length);assert.equal(added.videoKey,undefined);
+  const ref=await store.videoReference(IDS.bdcoe,await store.membership(IDS.a,IDS.bdcoe),added.id);
+  assert.equal(ref.bytes,large.length);
+  assert.equal(await store.video(IDS.bdcoe,await store.membership(IDS.a,IDS.bdcoe),added.id),null);
+  const url=org+'/posts/'+added.id+'/video';
+  const response=await req(url,c,{headers:{Range:'bytes=-31'}});
+  assert.equal(response.status,206);assert.deepEqual(await body(response),large.subarray(-31));
+  assert.equal((await req(url,b,{headers:{Range:'bytes=0-31'}})).status,404);
+  assert.equal((await req(url,a,{method:'HEAD'})).headers.get('content-length'),String(large.length));
 });
