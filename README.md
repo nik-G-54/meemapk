@@ -1,4 +1,4 @@
-# Meem Connect API — Phase 4A
+# Meem Connect API — Phase 4B
 
 A private organization social platform, evolved from MemeReels. This is an interview MVP, not an official BDCOE deployment or production-ready service.
 
@@ -30,11 +30,13 @@ The seed refuses production, non-demo database names and nonempty collections. M
 ## API
 All paths under /api/connect except /api/health:
 - GET /info, POST /auth/login, GET /auth/me, PATCH /auth/username
-- GET /organizations/:orgId/feed?page=1
+- GET /organizations/:orgId/feed?page=1 (normal posts only)
+- GET /organizations/:orgId/reels?page=1 (reels only, same organization/audience policy)
 - POST /organizations/:orgId/posts (JSON text or multipart image, caption, type, optional audience=organization|cohort|team)
 - GET /organizations/:orgId/posts/:postId
 - GET /organizations/:orgId/posts/:postId/photo
 - POST /organizations/:orgId/posts/video (multipart video, caption, audience, optional integer coverMs timestamp; MP4 <= 10 MiB)
+- POST /organizations/:orgId/posts/reel (same multipart contract, server-measured 3–60 seconds by default; 10 MiB cap, status 422 on out-of-range duration)
 - GET / HEAD /organizations/:orgId/posts/:postId/poster (authenticated JPEG cover)
 - GET / HEAD /organizations/:orgId/posts/:postId/video (authenticated single byte range; 200/206/416)
 - PUT /organizations/:orgId/posts/:postId/like (boolean liked, idempotent)
@@ -61,3 +63,11 @@ npm test
 - GET /api/connect/organizations/:orgId/posts/:postId/preview returns only hasPoster, videoDurationMs and videoCoverMs. If a visible older video lacks derived metadata, FFmpeg/ffprobe regenerates its thumbnail and measured duration; processing is bounded and coalesced, and membership/post visibility are rechecked after decode. Existing complete previews return without decoding again. Errors can be retried; no video or poster bytes are serialized into the feed.
 - ffprobe mobile/fragmented MP4 duration falls back to measured stream duration if the container does not report a usable duration. No user-supplied or guessed duration is persisted.
 - Verification: 60 backend tests including authorization before and after regeneration, denied cross-team/organization access, coalesced legacy repair and stream-duration fallback.
+
+
+## Phase 4B private reels
+Reels are a new validated post type in the existing Connect collection, not a second authorization model. `GET /info` advertises `previewRevision:2`, `reelsRevision:1` and `reelLimits:{minMs,maxMs}`. Home and Reels filter by kind **and** current membership before pagination; Mongo has type-aware tenant/audience indexes. Existing normal video posts remain in Home. No data migration or new secrets/dependencies.
+
+Reel publishing reuses the bounded multipart parser, local FFprobe and FFmpeg cover pipeline. The server measures duration from available container/video-stream metadata, rejects out-of-range videos before generating a poster, and rechecks the current audience after processing. Optional `REEL_MIN_SECONDS` / `REEL_MAX_SECONDS` must be integer seconds in 1–60 and min <= max (defaults 3 and 60). The original, cover, preview, HEAD/ranges, likes and comments all reuse protected post routes. The server never trusts client-supplied membership/group/duration.
+
+`npm test`: 73 tests passed, including 13 additional private-reel cases: actual short/long MP4 bounds, media and cover access, cross-team and cross-tenant denial, current-membership rechecks, interactions, scoped pagination, schema/index validation. Tests run against the isolated memory adapter and Mongo schema/filter logic; persistent Mongo integration is **not** verified. The demo starts with no reels; publish fictional/owned clips for testing. Videos remain capped at 10 MiB in memory; larger private storage and streaming belong to Phase 4C. Studio-to-real-MP4 rendering belongs to Phase 4D.
