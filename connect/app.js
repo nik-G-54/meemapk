@@ -5,7 +5,9 @@ import bcrypt from 'bcryptjs';
 import multer from 'multer';
 import { MAX_VIDEO_BYTES, isMp4, sendVideo } from './video.js';
 import { createVideoPoster, parseCoverMs, VideoPosterError } from './video-poster.js';
-import { AUDIENCES, POST_TYPES, canPublishType, resolveAudience, isActiveMember } from './policy.js';
+import { AUDIENCES, POST_TYPES, canPublishType, resolveAudience, isActiveMember, isVideoType } from './policy.js';
+
+import { reelLimits, reelDurationAllowed } from './reels.js';
 
 const isId = value => typeof value === 'string' && /^[0-9a-f]{24}$/i.test(value);
 const userView = user => ({ id: String(user._id), email: user.email, username: user.username });
@@ -40,7 +42,7 @@ const imageType = bytes => {
 const validFields = (body, allowed) => body && typeof body === 'object' && !Array.isArray(body) && Object.keys(body).every(k => allowed.includes(k));
 const fail = (res, status, error) => res.status(status).json({ error });
 
-export function createConnectApp({ store, secret, demo = false }) {
+export function createConnectApp({ store, secret, demo = false, reelConfig = reelLimits() }) {
   if (typeof secret !== 'string' || secret.length < 32) throw new Error('A JWT secret of at least 32 characters is required');
   const app = express();
   app.disable('x-powered-by');
@@ -53,7 +55,7 @@ export function createConnectApp({ store, secret, demo = false }) {
   });
   app.get('/api/health', (_req, res) => res.json({ status: 'ok', app: 'meem-connect', mode: demo ? 'demo' : 'mongo' }));
   const router = express.Router();
-  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 4, previewRevision: 2 }));
+  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 4, previewRevision: 2, reelsRevision: 1, reelLimits: reelConfig }));
   // Existing JWTs and public registration are intentionally not accepted.
   const auth = async (req, res, next) => {
     try {
@@ -136,19 +138,21 @@ export function createConnectApp({ store, secret, demo = false }) {
   }
   const org = express.Router({ mergeParams: true });
   router.use('/organizations/:orgId',auth,requireMembership,org);
-  org.get('/feed', async (req,res) => {
+  const listFeed = kind => async (req,res) => {
     const raw = req.query.page ?? '1';
     if (typeof raw !== 'string' || !/^[1-9]\d{0,3}$/.test(raw) || Number(raw)>1000) return fail(res,400,'Invalid page');
     const page = Number(raw), limit = 12;
-    const posts = await store.listPosts(req.orgId,req.membership,(page-1)*limit,limit+1);
+    const posts = await store.listPosts(req.orgId,req.membership,(page-1)*limit,limit+1,kind);
     res.json({ posts: posts.slice(0,limit).map(p => postView(p,req.userId)), nextPage: posts.length>limit && page<1000 ? page+1 : null });
-  });
+  };
+  org.get('/feed',listFeed('home'));
+  org.get('/reels',listFeed('reels'));
   org.post('/posts',upload, async (req,res) => {
     if (!validFields(req.body,['caption','type','audience'])) return fail(res,400,'Unexpected post fields');
     const { caption = '', type = req.file ? 'photo' : 'text', audience = 'organization' } = req.body;
     if (!AUDIENCES.includes(audience)) return fail(res,400,'Invalid audience');
     if (typeof caption !== 'string' || caption.trim().length > 1000 || !POST_TYPES.includes(type)) return fail(res,400,'Invalid post');
-    if (type === 'video') return fail(res,400,'Use the video upload endpoint');
+    if (isVideoType(type)) return fail(res,400,'Use the video upload endpoint');
     if (!canPublishType(req.membership, req.orgId, type)) return fail(res,403,'Only organization admins can publish announcements');
     const scope = resolveAudience(req.membership,req.orgId,audience);
     if (!scope) return fail(res,403,'You do not belong to the requested audience group');
@@ -160,7 +164,7 @@ export function createConnectApp({ store, secret, demo = false }) {
     res.status(201).json({ post:postView(post,req.userId) });
   });
   // Authenticate and verify membership before accepting bounded multipart bytes.
-  org.post('/posts/video',uploadVideo, async (req,res) => {
+  const publishVideo = type => async (req,res) => {
     if (!validFields(req.body,['caption','audience','coverMs'])) return fail(res,400,'Unexpected video fields');
     const { caption = '', audience = 'organization' } = req.body;
     if (typeof caption !== 'string' || caption.trim().length > 1000 || !AUDIENCES.includes(audience)) return fail(res,400,'Invalid video post');
@@ -170,19 +174,22 @@ export function createConnectApp({ store, secret, demo = false }) {
     if (!isMp4(req.file.buffer)) return fail(res,415,'Choose a valid MP4 video (10 MB maximum)');
     const coverMs = parseCoverMs(req.body.coverMs);
     const processed = await createVideoPoster(req.file.buffer,coverMs);
+    if (type === 'reel' && !reelDurationAllowed(processed.durationMs,reelConfig)) return fail(res,422,'Reels must be '+reelConfig.minMs/1000+'–'+reelConfig.maxMs/1000+' seconds long.');
     // Processing crosses an asynchronous boundary. Recheck the current membership
     // and group instead of allowing a revoked or changed scope to publish.
     const current = await store.membership(req.userId,req.orgId);
     const currentScope = current && isActiveMember(current,req.orgId) ? resolveAudience(current,req.orgId,audience) : null;
     if (!currentScope || currentScope.audience!==scope.audience || currentScope.audienceGroup!==scope.audienceGroup) return fail(res,403,'Your membership changed. Retry with a permitted audience.');
     const post = await store.createPost({
-      organizationId:req.orgId,authorId:req.userId,caption:caption.trim(),type:'video',...currentScope,
+      organizationId:req.orgId,authorId:req.userId,caption:caption.trim(),type,...currentScope,
       videoBytes:req.file.buffer.length,video:req.file.buffer,
       videoPosterBytes:processed.poster.length,videoPoster:processed.poster,
       videoDurationMs:processed.durationMs,videoCoverMs:processed.coverMs,
     },current);
     res.status(201).json({post:postView(post,req.userId)});
-  });
+  };
+  org.post('/posts/video',uploadVideo,publishVideo('video'));
+  org.post('/posts/reel',uploadVideo,publishVideo('reel'));
   org.get('/posts/:postId',requirePost,(req,res) => res.json({post:postView(req.post,req.userId)}));
   org.get('/posts/:postId/photo',requirePost,async (req,res) => {
     const photo = await store.photo(req.orgId,req.membership,req.postId);
@@ -192,13 +199,13 @@ export function createConnectApp({ store, secret, demo = false }) {
   // Derived metadata may be regenerated for older videos without downloading
   // the MP4 to the feed. Already-complete previews are returned without FFmpeg.
   org.get('/posts/:postId/preview',requirePost,async (req,res) => {
-    if (req.post.type !== 'video' || !req.post.videoBytes) return fail(res,404,'Video not found');
+    if (!isVideoType(req.post.type) || !req.post.videoBytes) return fail(res,404,'Video not found');
     if (previewReady(req.post)) return res.json(previewView(req.post));
     const processed = await recoverPreview(req);
     const membership = await store.membership(req.userId,req.orgId);
     if (!membership || !isActiveMember(membership,req.orgId)) return fail(res,403,'Active organization membership required');
     const current = await store.getPost(req.orgId,membership,req.postId);
-    if (!current || current.type !== 'video') return fail(res,404,'Video not found');
+    if (!current || !isVideoType(current.type)) return fail(res,404,'Video not found');
     const post = previewReady(current) ? current : await store.saveVideoPreview(req.orgId,membership,req.postId,processed);
     if (!post) return fail(res,404,'Video not found');
     res.json(previewView(post));
@@ -229,7 +236,7 @@ export function createConnectApp({ store, secret, demo = false }) {
   app.use((_req,res)=>fail(res,404,'Route not found'));
   app.use((err,_req,res,_next)=>{
     if (err instanceof VideoPosterError) return fail(res,err.status,err.message);
-    if (err instanceof multer.MulterError) return fail(res,err.code==='LIMIT_FILE_SIZE'?413:400,_req.path.endsWith('/posts/video') ? 'Invalid video upload (10 MB maximum)' : 'Invalid image upload (4 MB maximum)');
+    if (err instanceof multer.MulterError) return fail(res,err.code==='LIMIT_FILE_SIZE'?413:400,/\/posts\/(video|reel)$/.test(_req.path) ? 'Invalid video upload (10 MB maximum)' : 'Invalid image upload (4 MB maximum)');
     if (err.status === 413) return fail(res,413,'Request too large');
     if (err instanceof SyntaxError && err.status===400) return fail(res,400,'Invalid JSON');
     console.error('Connect request failed:',err.name);
