@@ -5,6 +5,7 @@ import { canViewPost, isVideoType, matchesFeed } from './policy.js';
 const newId = () => randomBytes(12).toString('hex');
 export async function createMemoryStore() {
   const data = await demoFixtures();
+  const authSessions=new Map();
   const account = id => data.accounts.find(a => a._id === id);
   const org = id => data.orgs.find(o => o._id === id);
   const scoped = (organizationId, membership, postId) => data.posts.find(p => p._id === postId && canViewPost(p, membership, organizationId));
@@ -15,6 +16,10 @@ export async function createMemoryStore() {
   };
   const decorateComment = c => ({ ...c, authorId: account(c.authorId) });
   return {
+    createAuthSession:async value=>{if(authSessions.size>=10000){for(const [key,r] of authSessions)if(r.expiresAt<=new Date()||r.revoked)authSessions.delete(key);}if(authSessions.size>=10000)throw new Error('Session capacity reached');authSessions.set(value._id,{...value});},
+    authSession:async sid=>authSessions.get(sid)??null,
+    rotateAuthSession:async(sid,oldHash,newHash)=>{const r=authSessions.get(sid);if(!r||r.revoked||r.expiresAt<=new Date()||r.refreshHash!==oldHash)return false;r.previousHash=oldHash;r.refreshHash=newHash;return true;},
+    revokeAuthSession:async sid=>{const r=authSessions.get(sid);if(r)r.revoked=true;},
     accountByEmail: async email => data.accounts.find(a => a.email === email),
     accountById: async id => account(id),
     memberships: async userId => data.memberships.filter(m => m.userId === userId && m.active).map(decorateMember),

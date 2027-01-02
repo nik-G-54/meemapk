@@ -1,4 +1,4 @@
-import { Account, Organization, Membership, Post, Comment } from './models.js';
+import { Account, Organization, Membership, Post, Comment, AuthSession } from './models.js';
 import mongoose from 'mongoose';
 import { mongoPostScope, feedKindFilter } from './policy.js';
 
@@ -14,6 +14,10 @@ async function addCounts(posts) {
   return posts.map(p => ({ ...p, commentCount: map.get(String(p._id) + ':' + String(p.organizationId)) || 0 }));
 }
 export const mongoStore = {
+  createAuthSession:async data=>{await AuthSession.create(data);},
+  authSession:sid=>AuthSession.findById(sid).select('+refreshHash +previousHash').lean(),
+  rotateAuthSession:async(sid,oldHash,newHash)=>{const r=await AuthSession.updateOne({_id:sid,refreshHash:oldHash,revoked:false,expiresAt:{$gt:new Date()}},{$set:{refreshHash:newHash,previousHash:oldHash}});return r.modifiedCount===1;},
+  revokeAuthSession:sid=>AuthSession.updateOne({_id:sid},{$set:{revoked:true}}),
   accountByEmail: (email) => Account.findOne({ email }).select('+passwordHash').lean(),
   accountById: (id) => Account.findById(id).lean(),
   memberships: (userId) => Membership.find({ userId, active: true }).populate('organizationId', 'name slug description').lean(),

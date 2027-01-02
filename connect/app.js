@@ -1,4 +1,5 @@
 import express from 'express';
+import { createSessionService } from './auth-session.js';
 import { createHash } from 'node:crypto';
 import cors from 'cors';
 import jwt from 'jsonwebtoken';
@@ -45,11 +46,17 @@ const imageType = bytes => {
 const validFields = (body, allowed) => body && typeof body === 'object' && !Array.isArray(body) && Object.keys(body).every(k => allowed.includes(k));
 const fail = (res, status, error) => res.status(status).json({ error });
 
-export function createConnectApp({ store, secret, demo = false, reelConfig = reelLimits(), media = createMediaStorage() }) {
+export function createConnectApp({ store, secret, demo = false, reelConfig = reelLimits(), media = createMediaStorage(), allowedOrigins = null, logRequests = false }) {
   if (typeof secret !== 'string' || secret.length < 32) throw new Error('A JWT secret of at least 32 characters is required');
   const app = express();
+  const sessions=createSessionService(store,secret);
   app.disable('x-powered-by');
-  app.use(cors({ exposedHeaders: ['Accept-Ranges','Content-Range','Content-Length'] }));
+  if(logRequests)app.use((req,res,next)=>{
+    const started=process.hrtime.bigint();
+    res.once('finish',()=>console.log(JSON.stringify({event:'http_request',method:req.method,status:res.statusCode,durationMs:Math.round(Number(process.hrtime.bigint()-started)/1e6)})));
+    next();
+  });
+  app.use(cors({ origin:allowedOrigins?(origin,cb)=>cb(null,!origin||allowedOrigins.includes(origin)):true, exposedHeaders: ['Accept-Ranges','Content-Range','Content-Length'] }));
   app.use(express.json({ limit: '16kb' }));
   app.use('/api/connect', (_req, res, next) => {
     res.set('Cache-Control', 'private, no-store');
@@ -58,7 +65,7 @@ export function createConnectApp({ store, secret, demo = false, reelConfig = ree
   });
   app.get('/api/health', (_req, res) => res.json({ status: 'ok', app: 'meem-connect', mode: demo ? 'demo' : 'mongo' }));
   const router = express.Router();
-  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 4, previewRevision: 2, reelsRevision: 1, reelLimits: reelConfig, mediaRevision:1, mediaLimits:MEDIA_LIMITS, studioRevision:1, studioDurations:studioDurations(reelConfig), offlineRevision:1 }));
+  router.get('/info', (_req, res) => res.json({ app: 'meem-connect', demo, phase: 5, previewRevision: 2, reelsRevision: 1, reelLimits: reelConfig, mediaRevision:1, mediaLimits:MEDIA_LIMITS, studioRevision:1, studioDurations:studioDurations(reelConfig), offlineRevision:1, authRevision:1 }));
   // Existing JWTs and public registration are intentionally not accepted.
   const auth = async (req, res, next) => {
     try {
@@ -66,6 +73,7 @@ export function createConnectApp({ store, secret, demo = false, reelConfig = ree
       if (!token) return fail(res, 401, 'Sign in required');
       const payload = jwt.verify(token, secret, { algorithms: ['HS256'], issuer: 'meem-connect', audience: 'meem-mobile' });
       if (!isId(payload.sub)) return fail(res, 401, 'Invalid session');
+      if(!await sessions.valid(payload.sid,payload.sub))return fail(res,401,'Invalid or revoked session');
       const user = await store.accountById(payload.sub);
       if (!user) return fail(res, 401, 'Invalid session');
       req.account = user;
@@ -114,9 +122,32 @@ export function createConnectApp({ store, secret, demo = false, reelConfig = ree
     if (!account || !match) return fail(res,401,'Incorrect email or password');
     const details = await session(account);
     if (!details.memberships.length) return fail(res,403,'No active organization membership');
-    const token = jwt.sign({},secret,{ subject: String(account._id), issuer: 'meem-connect', audience: 'meem-mobile', algorithm:'HS256', expiresIn:'8h' });
-    res.json({ token, ...details });
+    res.json({...await sessions.issue(String(account._id)),...details});
   });
+  router.post('/auth/refresh',loginLimit,async(req,res)=>{
+    if(!validFields(req.body,['refreshToken']))return fail(res,400,'Invalid refresh request');
+    const renewed=await sessions.rotate(req.body.refreshToken);
+    if(!renewed)return fail(res,401,'Refresh token invalid or expired. Sign in again.');
+    const user=await store.accountById(renewed.userId);
+    const details=user?await session(user):null;
+    if(!details?.memberships.length){await sessions.revoke(renewed.refreshToken);return fail(res,403,'No active organization membership');}
+    const {userId:_owner,...credentials}=renewed;res.json({...credentials,...details});
+  });
+  router.post('/auth/logout',loginLimit,async(req,res)=>{
+    if(!validFields(req.body,['refreshToken']))return fail(res,400,'Invalid logout request');
+    await sessions.revoke(req.body.refreshToken);res.status(204).end();
+  });
+  // Bounded, per-user mutation budget. Reads and video byte ranges are unaffected.
+  const writes=new Map();
+  const writeLimit=(req,res,next)=>{
+    if(!['POST','PUT','PATCH','DELETE'].includes(req.method))return next();
+    const now=Date.now(),key=req.userId;
+    if(writes.size>=10000)for(const [k,v] of writes)if(v.until<=now)writes.delete(k);
+    if(!writes.has(key)&&writes.size>=10000)return fail(res,429,'Server busy. Retry shortly.');
+    let bucket=writes.get(key);if(!bucket||bucket.until<=now){bucket={count:0,until:now+60000};writes.set(key,bucket);}
+    if(++bucket.count>120){res.set('Retry-After','60');return fail(res,429,'Too many updates. Retry in a minute.');}
+    next();
+  };
   router.get('/auth/me',auth, async (req,res) => res.json(await session(req.account)));
   router.patch('/auth/username',auth, async (req,res) => {
     if (!validFields(req.body,['username']) || typeof req.body.username !== 'string' || req.body.username.trim().length < 2 || req.body.username.trim().length > 30) return fail(res,400,'Name must be 2–30 characters');
@@ -142,7 +173,7 @@ export function createConnectApp({ store, secret, demo = false, reelConfig = ree
     try { return await job; } finally { if (previewJobs.get(key)===job) previewJobs.delete(key); }
   }
   const org = express.Router({ mergeParams: true });
-  router.use('/organizations/:orgId',auth,requireMembership,org);
+  router.use('/organizations/:orgId',auth,requireMembership,writeLimit,org);
   const listFeed = kind => async (req,res) => {
     const raw = req.query.page ?? '1';
     if (typeof raw !== 'string' || !/^[1-9]\d{0,3}$/.test(raw) || Number(raw)>1000) return fail(res,400,'Invalid page');

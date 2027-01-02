@@ -1,0 +1,26 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import jwt from 'jsonwebtoken';
+import {createConnectApp} from '../connect/app.js';
+import {createMemoryStore} from '../connect/memory-store.js';
+import {DEMO_PASSWORD} from '../connect/fixtures.js';
+test('short-lived access, refresh rotation, revocation, and reuse denial',async t=>{
+ const app=createConnectApp({store:await createMemoryStore(),secret:'test-phase5-session-secret-1234567890',demo:true});
+ const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(()=>new Promise(r=>server.close(r)));
+ const base='http://127.0.0.1:'+server.address().port+'/api/connect';
+ const post=(path,body)=>fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const me=token=>fetch(base+'/auth/me',{headers:{Authorization:'Bearer '+token}});
+ const original=await (await post('/auth/login',{email:'aarav@meem.example',password:DEMO_PASSWORD})).json();
+ const decoded=jwt.decode(original.token);assert.equal(decoded.exp-decoded.iat,900);
+ assert.equal((await me(original.token)).status,200);
+ const fake=original.refreshToken.split('.')[0]+'.'+'0'.repeat(64);assert.equal((await post('/auth/refresh',{refreshToken:fake})).status,401);assert.equal((await me(original.token)).status,200);
+ const r=await post('/auth/refresh',{refreshToken:original.refreshToken});assert.equal(r.status,200);
+ const rotated=await r.json();assert.notEqual(rotated.refreshToken,original.refreshToken);assert.notEqual(rotated.token,original.token);
+ assert.equal((await me(rotated.token)).status,200);
+ assert.equal((await post('/auth/refresh',{refreshToken:original.refreshToken})).status,401);
+ assert.equal((await me(rotated.token)).status,401);
+ const fresh=await (await post('/auth/login',{email:'aarav@meem.example',password:DEMO_PASSWORD})).json();
+ assert.equal((await post('/auth/logout',{refreshToken:fresh.refreshToken})).status,204);
+ assert.equal((await me(fresh.token)).status,401);
+ assert.equal((await post('/auth/refresh',{refreshToken:fresh.refreshToken})).status,401);
+});

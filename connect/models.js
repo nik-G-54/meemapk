@@ -65,3 +65,13 @@ export const Organization = mongoose.model('ConnectOrganization', organization);
 export const Membership = mongoose.model('ConnectMembership', membership);
 export const Post = mongoose.model('ConnectPost', post);
 export const Comment = mongoose.model('ConnectComment', comment);
+
+const authSession = new Schema({
+  userId:id('ConnectAccount'),
+  refreshHash:{type:String,required:true,select:false,match:/^[a-f0-9]{64}$/},
+  previousHash:{type:String,select:false,match:/^[a-f0-9]{64}$/},
+  expiresAt:{type:Date,required:true},revoked:{type:Boolean,default:false}
+},{timestamps:true});
+authSession.index({expiresAt:1},{expireAfterSeconds:0});
+authSession.index({userId:1,revoked:1});
+export const AuthSession=mongoose.model('ConnectAuthSession',authSession);
