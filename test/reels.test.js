@@ -137,6 +137,28 @@ test('cohort and organization reel audience still server-derived',async()=>{
   assert.ok(riya.includes(cohort.id)&&riya.includes(common.id)&&!riya.includes(teamReel.id));
   assert.ok(dev.includes(teamReel.id)&&dev.includes(common.id)&&!dev.includes(cohort.id));
 });
+test('reel publication rechecks current membership and rejects scope changes during processing',async()=>{
+  const before=(await get(org+'/reels',a)).posts.map(p=>p.id);
+  const original=store.membership;let calls=0;
+  store.membership=async(...args)=>{
+    const m=await original(...args);
+    return ++calls===1?m:{...m,team:'Design'};
+  };
+  try{
+    assert.equal((await request(org+'/posts/reel',a,form())).status,403);
+    assert.equal(calls,2);
+  }finally{store.membership=original;}
+  assert.deepEqual((await get(org+'/reels',a)).posts.map(p=>p.id),before);
+});
+test('existing reel direct media follows current team membership using the same JWT',async()=>{
+  const original=store.membership;
+  store.membership=async(...args)=>({...await original(...args),team:'Design'});
+  try{
+    assert.equal((await request(org+'/posts/'+teamReel.id+'/video',c,{headers:{Range:'bytes=0-31'}})).status,404);
+    assert.equal((await request(org+'/posts/'+teamReel.id+'/poster',c)).status,404);
+    assert.ok(!(await get(org+'/reels',c)).posts.some(p=>p.id===teamReel.id));
+  }finally{store.membership=original;}
+});
 test('kind AND audience scope precede pagination, no leaks from newer forbidden rows',async()=>{
   // Seed directly only to test large, deterministic store result sets without
   // repeatedly decoding identical fixtures. Actual uploads tested above.
